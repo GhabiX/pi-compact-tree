@@ -172,13 +172,15 @@ function isLiveTool(component: object, toolCallId: string): boolean {
   return entry.owner.deref() === component;
 }
 
-const snapshotFooter = (ctx: ExtensionContext, rate: ResponseRate): FooterSnapshot => ({
+type FooterStatusSource = { getExtensionStatuses?: () => ReadonlyMap<string, string> } | undefined;
+const snapshotFooter = (ctx: ExtensionContext, rate: ResponseRate, footerData?: FooterStatusSource): FooterSnapshot => ({
   cwd: ctx.sessionManager.getCwd(),
   home: process.env.HOME || process.env.USERPROFILE,
   model: ctx.model ? { id: ctx.model.id, reasoning: ctx.model.reasoning } : undefined,
   thinkingLevel: ctx.thinkingLevel,
   context: ctx.getContextUsage(),
   rate: rate.read() ?? null,
+  statuses: footerData?.getExtensionStatuses?.(),
 });
 
 function interruptPlayback(state: PatchState): void {
@@ -202,7 +204,7 @@ function screenState(root: any) {
 
 function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean, rate: ResponseRate, panel?: TaskPanel): () => void {
   let dispose: (() => void) | undefined;
-  ctx.ui.setFooter((tui) => {
+  ctx.ui.setFooter((tui, _theme, footerData) => {
     dispose?.();
     let input: { component: Child; style?: InputStyle } | undefined;
     let paintRoot: Container | undefined;
@@ -332,7 +334,7 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
     const footer = {
       render(width: number) {
         bindHost();
-        const snapshot = snapshotFooter(ctx, rate);
+        const snapshot = snapshotFooter(ctx, rate, footerData);
         if (!rate.draining) stopTail();
         else tailTimer ??= setInterval(() => {
           if (!rate.draining || !rate.read()) stopTail();

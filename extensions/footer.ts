@@ -1,4 +1,4 @@
-/** Pure single-line footer projection: model, effort, cwd, throughput and remaining context. */
+/** Pure footer projection: one line for model, effort, cwd, throughput and remaining context, plus extension statuses when any are set. */
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -12,6 +12,8 @@ export type FooterSnapshot = {
   thinkingLevel?: string;
   context?: { percent: number | null };
   rate?: Rate | null;
+  /** Texts other extensions publish with `ctx.ui.setStatus()`, keyed by status id. */
+  statuses?: ReadonlyMap<string, string>;
 };
 
 type FooterTheme = Pick<Theme, "getFgAnsi" | "fg">;
@@ -24,6 +26,18 @@ export function formatCwd(cwd: string, home = homedir()): string {
 
 const sanitize = (text: string): string =>
   stripTerminalSequences(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ").replace(/ +/gu, " ").trim();
+
+// Keep each extension's SGR styling, but no other sequence or control may move the cursor or add rows.
+const sanitizeStatus = (text: string): string => text.split(/(\x1b\[[0-9;:]*m)/u)
+  .map((part, index) => index % 2 ? part : stripTerminalSequences(part).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " "))
+  .join("").replace(/ +/gu, " ").trim();
+
+/** Extension statuses on one inset row, sorted by id like Pi's native footer. */
+function statusRow(statuses: FooterSnapshot["statuses"], inset: number, available: number, theme: FooterTheme): string[] {
+  const line = [...(statuses ?? [])].sort(([a], [b]) => a.localeCompare(b))
+    .map(([, text]) => sanitizeStatus(text)).filter((text) => visibleWidth(text) > 0).join(" ");
+  return line ? [" ".repeat(inset) + truncateToWidth(line, Math.max(1, available), theme.fg("dim", "…"))] : [];
+}
 
 function accent(theme: FooterTheme, key: "syntaxType" | "syntaxString", text: string): string {
   let ansi = theme.getFgAnsi(key);
@@ -64,7 +78,8 @@ export function renderFooter(snapshot: FooterSnapshot, width: number, theme: Foo
   const path = sanitize(formatCwd(snapshot.cwd, snapshot.home));
   if (path && pathBudget >= 4) left += theme.fg("dim", " · ") + accent(theme, "syntaxString", truncateToWidth(path, pathBudget, "…"));
   const start = " ".repeat(inset) + left;
-  if (!right) return [start];
+  const statuses = statusRow(snapshot.statuses, inset, available, theme);
+  if (!right) return [start, ...statuses];
   const gap = safeWidth - rightInset - visibleWidth(start) - visibleWidth(right);
-  return [start + " ".repeat(gap) + theme.fg("muted", right) + " ".repeat(rightInset)];
+  return [start + " ".repeat(gap) + theme.fg("muted", right) + " ".repeat(rightInset), ...statuses];
 }
