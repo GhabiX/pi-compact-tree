@@ -1,25 +1,12 @@
 /** Normalize Pi assistant/tool sources into semantic process cards. */
+import { collapseWs, type InnerCall, type ToolStatus, type TreeCard, stripAnsi } from "./format.ts";
 
-import {
-  collapseWs,
-  type InnerCall,
-  type ToolStatus,
-  type TreeCard,
-  stripAnsi,
-} from "./format.ts";
-
-export type AssistantContent = {
-  type: string;
-  text?: string;
-  thinking?: string;
-};
+export type AssistantContent = { type: string; text?: string; thinking?: string };
 
 export type DuckTool = {
   toolName: string;
   args?: Record<string, unknown>;
-  /** True only for assistant messages observed through live session events. */
   playbackSource?: boolean;
-  /** Explicit final-source signal supplied by the session lifecycle. */
   playbackEnded?: boolean;
   setExpanded?: (expanded: boolean) => void;
   isPartial?: boolean;
@@ -32,20 +19,16 @@ export type DuckTool = {
     details?: { diff?: unknown; calls?: unknown };
   };
   companions?: DuckTool[];
-  /** Position of this component's native prose relative to its process node. */
   nativePlacement?: "before" | "after";
 };
 
-/** Text the tool returned so far. Codemode's first text is its fixed `Script completed` header. */
 function outputText(card: DuckTool): string {
   const parts = card.result?.content?.filter((part) => part.type === "text" && part.text) ?? [];
   return stripAnsi((card.toolName === "codemode" ? parts.slice(1) : parts).map((part) => part.text).join(""));
 }
 
 export function isDuckTool(value: unknown): value is DuckTool {
-  if (value === null || typeof value !== "object") return false;
-  const card = value as DuckTool;
-  return typeof card.toolName === "string";
+  return value !== null && typeof value === "object" && typeof (value as DuckTool).toolName === "string";
 }
 
 export function hasVisibleText(message: { content?: AssistantContent[] } | undefined): boolean {
@@ -53,17 +36,11 @@ export function hasVisibleText(message: { content?: AssistantContent[] } | undef
 }
 
 export function hasThinking(message: { content?: AssistantContent[] } | undefined): boolean {
-  return Boolean(
-    message?.content?.some((block) => block.type === "thinking" && String(block.thinking ?? "").trim()),
-  );
+  return Boolean(message?.content?.some((block) => block.type === "thinking" && String(block.thinking ?? "").trim()));
 }
 
-/** A completed thinking row is intentionally one compact, non-streaming line. */
 export function thinkingSummary(message: { content?: AssistantContent[] } | undefined): string {
-  const text = message?.content
-    ?.filter((block) => block.type === "thinking")
-    .map((block) => block.thinking ?? "")
-    .join(" ") ?? "";
+  const text = message?.content?.filter((block) => block.type === "thinking").map((block) => block.thinking ?? "").join(" ") ?? "";
   return collapseWs(stripAnsi(text));
 }
 
@@ -88,8 +65,7 @@ export function toolLifecycle(card: DuckTool): ToolLifecycle {
   if (card.toolName === "thinking") {
     if (card.isStreaming) return "running";
     const reason = card.lastMessage?.stopReason;
-    if (reason === "error" || reason === "aborted") return "errored";
-    return "completed";
+    return reason === "error" || reason === "aborted" ? "errored" : "completed";
   }
   if (card.executionStarted === false && !card.result) return "queued";
   if (!card.result || card.isPartial) return "running";
@@ -106,8 +82,6 @@ export function toTreeCard(card: DuckTool): TreeCard | undefined {
   const status = cardStatus(card);
   if (!status) return undefined;
   const base = { toolName: card.toolName, args: card.args ?? {}, status };
-  // Thinking is a playback source, not a bounded tool-result preview. Preserve
-  // every block and its order so later appends retain the existing prefix.
   if (card.toolName === "thinking") {
     const detail = card.lastMessage?.content?.filter((part) => part.type === "thinking" && part.thinking)
       .map((part) => stripAnsi(part.thinking!)).join("\n\n");

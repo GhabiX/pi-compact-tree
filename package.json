@@ -1,6 +1,6 @@
 {
   "name": "@spinejit/pi-compact-tree",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "type": "module",
   "description": "Compact process tree for Pi's terminal UI: tool calls fold into one-line summaries and thinking into titles, with a borderless input and a one-line footer.",
   "keywords": [
@@ -35,6 +35,7 @@
   "files": [
     "extensions",
     "themes",
+    "doc",
     "README.md",
     "README.zh-CN.md",
     "LICENSE"

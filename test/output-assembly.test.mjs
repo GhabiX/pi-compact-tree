@@ -47,17 +47,16 @@ test('native rows before process remain contiguous and retain multiple block sta
   ]);
 });
 
-test('sealed prefix stays opaque while tail spans retain host offsets', () => {
-  const output = createOutputAssembler();
-  const sealedRows = ['H0', 'H1'];
-  output.sealed({ id: 'sealed', kind: 'native', shape: 'sealed', sealed: true, rows: sealedRows }, false);
+test('initial prefix state spaces tail spans without copying cold prefix rows', () => {
+  const coldRows = ['H0', 'H1'];
+  const output = createOutputAssembler(undefined, { afterProcess: false, lastRow: 'H1' });
   output.process([processBlock('tail', ['T'], { paint: [{ id: 'p', text: 'T', from: 0, to: 1 }] })]);
-  const result = output.finish();
+  const result = [{ id: 'cold', kind: 'native', shape: 'cold', cold: true, rows: coldRows }, ...output.finish()];
   assert.deepEqual(rowsOf(result), ['H0', 'H1', '', 'T']);
   assert.deepEqual(starts(result), [
-    { id: 'sealed', at: 0 }, { id: 'tail', at: 2 },
+    { id: 'cold', at: 0 }, { id: 'tail', at: 2 },
   ]);
-  assert.equal(result[0].rows, sealedRows, 'the sealed rows are handed on, never copied');
+  assert.equal(result[0].rows, coldRows, 'the cold prefix rows are handed on, never copied');
 });
 
 test('discarded gap rows, excluded mixed blocks, and popped blank spans hand back their receipts', () => {

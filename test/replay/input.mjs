@@ -25,7 +25,9 @@ export async function enableInput(f) {
     get extensions(){return [{path:'fixture-extension',handlers:new Map([...f.handlers].map(([k,v])=>[k,[v]]))}];},
     emitInput(...args){trace('native-input',{text:args[0]});return ExtensionRunner.prototype.emitInput.apply(this,args);},
     emitBeforeAgentStart:async(_text,_images,options)=>({systemPromptOptions:options,messages:[]})};
-  s._extensionRunner=runner;s._runInputHandlers=AgentSession.prototype._runInputHandlers;
+  s._extensionRunner=runner;s._runInputHandlers=AgentSession.prototype._runInputHandlers;s._preparePrompt=AgentSession.prototype._preparePrompt;s._promptPreflightCount=0;
+  if(AgentSession.prototype._validateModelAndAuth)s._validateModelAndAuth=AgentSession.prototype._validateModelAndAuth;
+  if(AgentSession.prototype._queuePrompt)s._queuePrompt=AgentSession.prototype._queuePrompt;
   s._queueSteer=AgentSession.prototype._queueSteer;s.agent.steer=m=>{trace('native-steer',{text:m.content[0].text});};
   s._runAgentPrompt=async(messages)=>{trace('native-run-accepted');for(const m of messages){await f.emit({type:'message_start',message:m});await f.emit({type:'message_end',message:m});}};
   // Idle prompts start through _startRun; keep the no-model boundary and emit the native user message.

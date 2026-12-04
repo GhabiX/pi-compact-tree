@@ -257,7 +257,7 @@ async function quiet(t) {
   const say = async text => { await emit({ type: 'message_start', message: user(text) }); await emit({ type: 'message_end', message: user(text) }); await drain(40); };
   // A tall user message scrolls the earlier turns out; the next message lets the seal grow over them.
   const scroll = async () => { await say(Array.from({ length: 40 }, (_, i) => `LATER_USER_${i}`).join('\n')); await say('next'); await drain(); };
-  const seal = () => [...state.caches].map(ref => ref.deref()?.sealed?.block).find(Boolean);
+  const seal = () => [...state.caches].map(ref => ref.deref()?.cold?.blocks).find(Boolean);
   const toggle = async () => {
     const before = root.fullRedraws;
     f.mode.toggleToolOutputExpansion(); while (await f.frame()); await drain(200);
@@ -273,7 +273,7 @@ async function quiet(t) {
 test('quietStartup: Ctrl+O whose result lies wholly in sealed history reprints once, expanding and collapsing', async t => {
   const q = await quiet(t);
   await q.tools(0); await q.tools(1); await q.scroll();
-  assert.ok(q.seal()?.rows.length > 0, 'the turns are sealed');
+  assert.ok(q.seal()?.length > 0, 'the turns are sealed');
   const expand = await q.toggle();
   assert.equal(expand.reprints, 1); assert.deepEqual(expand.shown, expand.fresh, 'the screen shows the expanded result');
   await q.scroll();
@@ -289,7 +289,215 @@ test('quietStartup: Ctrl+O over sealed rows it does not change keeps the seal an
   const q = await quiet(t);
   await q.say('hello'); await q.prose(0); await q.say('again'); await q.prose(1); await q.scroll();
   const sealed = q.seal();
-  assert.ok(sealed?.rows.length > 0, 'the turns are sealed');
+  assert.ok(sealed?.length > 0, 'the turns are sealed');
   const r = await q.toggle();
   assert.equal(r.reprints, 0); assert.equal(r.sealed, sealed, 'the same sealed block'); assert.deepEqual(r.shown, r.fresh);
+});
+
+test('compaction and rebuildChatFromMessages over sealed history reprint once, keep rebuilt turns cold, and reseal cleanly', async t => {
+  const f = await createFixture({ height: 24, settings: { quietStartup: true } }), root = f.mode.renderer;
+  t.after(() => assert.equal(f.close().remainingTimers, 0));
+  const state = f.Container.prototype[Symbol.for('pi-compact-ui2tree/container-render-v1')];
+  const emit = async event => { await f.emit(event); await f.frame(); };
+  const drain = async (n = 400) => { for (let i = 0; i < n; i++) await f.tick(25); };
+  const runTurn = async i => {
+    await emit({ type: 'message_start', message: user('PROMPT_' + i) });
+    await emit({ type: 'message_end', message: user('PROMPT_' + i) });
+    const entryId = f.sessionManager.getLeafId();
+    const c = { type: 'toolCall', id: 'comp-c' + i, name: 'bash', arguments: { command: 'printf COMP_' + i } };
+    const msg = thought('CompTurn ' + i + '\nline a\nline b', [c]);
+    const res = { content: [{ type: 'text', text: Array.from({ length: 10 }, (_, k) => 'COMP_' + i + ' out ' + k).join('\n') }], isError: false };
+    await emit({ type: 'agent_start' });
+    await emit({ type: 'message_start', message: thought('') });
+    await emit({ type: 'message_update', message: msg });
+    await emit({ type: 'message_end', message: msg });
+    await emit({ type: 'tool_execution_start', toolCallId: c.id, toolName: 'bash', args: c.arguments });
+    await emit({ type: 'tool_execution_end', toolCallId: c.id, isError: false, result: res });
+    f.sessionManager.appendMessage({ role: 'toolResult', toolCallId: c.id, toolName: 'bash', content: res.content, isError: false, timestamp: 3 });
+    await emit({ type: 'agent_end', messages: [] });
+    await emit({ type: 'agent_settled' });
+    await drain(120);
+    return entryId;
+  };
+  const seal = () => [...state.caches].map(ref => ref.deref()?.cold?.blocks).find(Boolean);
+
+  await runTurn(0);
+  await runTurn(1);
+  const keptEntryId = await runTurn(2);
+  const tallUser = Array.from({ length: 32 }, (_, i) => 'SCROLL_A_' + i).join('\n');
+  await emit({ type: 'message_start', message: user(tallUser) });
+  await emit({ type: 'message_end', message: user(tallUser) });
+  await emit({ type: 'message_start', message: user('ANCHOR_A') });
+  await emit({ type: 'message_end', message: user('ANCHOR_A') });
+  await drain(80);
+  assert.ok(seal()?.length > 0, 'pre-compaction history is sealed');
+
+  const redrawsBeforeCompact = root.fullRedraws;
+  const summary = 'Compacted checkpoint summary';
+  const compactionId = f.sessionManager.appendCompaction(summary, keptEntryId, 50_000);
+  const compactionEntry = f.sessionManager.getEntries().find(e => e.id === compactionId);
+  await emit({ type: 'session_compact', compactionEntry, fromExtension: false, reason: 'manual', willRetry: false });
+  await emit({
+    type: 'compaction_end', reason: 'manual', aborted: false, willRetry: false,
+    result: { summary, firstKeptEntryId: keptEntryId, tokensBefore: 50_000, estimatedTokensAfter: 5_000 },
+  });
+  while (await f.frame());
+  const coordinator = state.rootFrames.get(root).coordinator;
+  assert.equal(coordinator.hasPending, false, 'rebuilt historical turns settle immediately as cold history');
+  assert.equal(root.fullRedraws, redrawsBeforeCompact + 1, 'compaction over scrollback reprints once');
+
+  const afterCompact = root.captureRenderState().previousLines.map(f.stripTerminalSequences);
+  assert.ok(!afterCompact.some(r => r.includes('PROMPT_0') || r.includes('CompTurn 0')), 'compacted turns removed from screen');
+  assert.equal(afterCompact.filter(r => r.includes('PROMPT_2')).length, 1, 'kept turn drawn once');
+  assert.ok(afterCompact.some(r => r.includes('[compaction]')), 'compaction card visible');
+
+  // Continue the session past scrollback so sealHistory seals again; stage + publish must never corrupt frozen rows.
+  await runTurn(3);
+  const tallUserB = Array.from({ length: 32 }, (_, i) => 'SCROLL_B_' + i).join('\n');
+  await emit({ type: 'message_start', message: user(tallUserB) });
+  await emit({ type: 'message_end', message: user(tallUserB) });
+  await emit({ type: 'message_start', message: user('ANCHOR_B') });
+  await emit({ type: 'message_end', message: user('ANCHOR_B') });
+  await drain(80);
+  assert.ok(seal()?.length > 0, 'post-compaction history seals cleanly');
+  await runTurn(4);
+
+  // rebuildChatFromMessages (e.g. toggling cache-miss notices in /settings) emits no session event,
+  // clears chatContainer in place, reprints once, and keeps rebuilt turns cold.
+  const redrawsBeforeRebuild = root.fullRedraws;
+  f.mode.rebuildChatFromMessages();
+  f.mode.ui.requestRender();
+  while (await f.frame());
+  assert.equal(state.rootFrames.get(root).coordinator.hasPending, false, 'rebuilt turns do not replay');
+  assert.equal(root.fullRedraws, redrawsBeforeRebuild + 1, 'in-place chat rebuild reprints once');
+  const shown = root.captureRenderState().previousLines.map(f.stripTerminalSequences);
+  root.resetRenderState(); root.renderNow();
+  assert.deepEqual(shown, root.captureRenderState().previousLines.map(f.stripTerminalSequences));
+});
+
+test('fullscreen mode: live streaming playback, folding, Ctrl+O expansion, and virtual scrolling', async t => {
+  const f = await createFixture({ width: 80, height: 24, tuiMode: 'fullscreen', settings: { quietStartup: true } });
+  t.after(() => assert.equal(f.close().remainingTimers, 0));
+  const state = f.Container.prototype[Symbol.for('pi-compact-ui2tree/container-render-v1')];
+  assert.equal(f.mode.renderer.mode, 'fullscreen');
+  f.mode.editor.setText('');
+  f.mode.ui.requestRender();
+  while (await f.frame());
+  const initialScreen = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(initialScreen.some(r => r.includes('› Ask Pi to do anything')), 'borderless editor rendered in fullscreen dock');
+  assert.ok(initialScreen.some(r => r.includes('100% context left')), 'single-line footer rendered in fullscreen dock');
+
+  const emit = async event => { await f.emit(event); await f.frame(); };
+  const drain = async (n = 240) => { for (let i = 0; i < n; i++) await f.tick(25); };
+  let sawStreamingWindow = false;
+  let sawResonating = false;
+  f.onRender(() => {
+    const frame = state.rootFrames.get(f.mode.renderer);
+    if (frame?.coordinator.readBlocks().some(b => b.playback)) sawStreamingWindow = true;
+    if (f.mode.renderer.getScreenLines?.().some(r => f.stripTerminalSequences(r).includes('Resonating'))) sawResonating = true;
+  });
+
+  for (let i = 0; i < 6; i++) {
+    await emit({ type: 'message_start', message: user(`FS_PROMPT_${i}`) });
+    await emit({ type: 'message_end', message: user(`FS_PROMPT_${i}`) });
+    const c1 = { type: 'toolCall', id: `fs-r-${i}`, name: 'read', arguments: { path: `src/f${i}.ts` } };
+    const c2 = { type: 'toolCall', id: `fs-b-${i}`, name: 'bash', arguments: { command: `printf FS_${i}` } };
+    const body = `Fullscreen turn ${i} thinking title.\n` + Array.from({ length: 10 }, (_, k) => `thought detail ${i}-${k}`).join('\n');
+    const msg = thought(body, [c1, c2]);
+    await emit({ type: 'agent_start' });
+    await emit({ type: 'turn_start' });
+    await emit({ type: 'message_start', message: thought('') });
+    await emit({ type: 'message_update', message: msg });
+    for (let k = 0; k < 12; k++) await f.tick(25);
+    await emit({ type: 'message_end', message: msg });
+    await emit({ type: 'tool_execution_start', toolCallId: c1.id, toolName: 'read', args: c1.arguments });
+    await emit({ type: 'tool_execution_end', toolCallId: c1.id, isError: false, result: { content: [{ type: 'text', text: 'a\nb\nc' }], isError: false } });
+    await emit({ type: 'tool_execution_start', toolCallId: c2.id, toolName: 'bash', args: c2.arguments });
+    await emit({ type: 'tool_execution_end', toolCallId: c2.id, isError: false, result: { content: [{ type: 'text', text: Array.from({ length: 10 }, (_, k) => `FS_OUT_${i}_${k}`).join('\n') }], isError: false } });
+    await emit({ type: 'agent_end', messages: [] });
+    await emit({ type: 'agent_settled' });
+    await drain(120);
+  }
+
+  assert.equal(sawStreamingWindow, true, 'fullscreen mode streams Thinking through the paced window');
+  assert.equal(sawResonating, true, 'fullscreen mode shows Resonating working status above input');
+  const scrollView = f.mode.transcriptScrollView;
+  assert.ok(scrollView.scrollTop > 0, 'transcript exceeds viewport height and scrolls in fullscreen');
+  assert.equal(scrollView.isFollowingEnd, true, 'scrollView follows the end of output');
+
+  const bottomScreen = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(bottomScreen.some(r => r.includes('● Fullscreen turn 5 thinking title')), 'latest Thinking folded to title');
+  assert.ok(bottomScreen.some(r => r.includes('● Read 1 file, ran 1 shell command')), 'latest tool run folded to summary');
+
+  // Ctrl+O in fullscreen expands all turns in-place with zero deferred blocks, and virtual scroll reaches turn 0.
+  f.mode.toggleToolOutputExpansion();
+  while (await f.frame());
+  await drain(40);
+  const coordinator = state.rootFrames.get(f.mode.renderer).coordinator;
+  assert.equal(coordinator.hasDeferred, false, 'fullscreen has no frozen scrollback deferral');
+  scrollView.scrollToStart();
+  while (await f.frame());
+  const topExpanded = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(topExpanded.some(r => r.includes('FS_PROMPT_0')), 'scrolled to top of fullscreen transcript');
+  assert.ok(topExpanded.some(r => r.includes('thought detail 0-0')), 'turn 0 Thinking body expanded at top of virtual scroll');
+  scrollView.scrollBy(12);
+  while (await f.frame());
+  const midExpanded = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(midExpanded.some(r => r.includes('FS_OUT_0_0')), 'turn 0 tool output expanded in virtual scroll');
+
+  scrollView.scrollToEnd();
+  f.mode.toggleToolOutputExpansion();
+  while (await f.frame());
+  await drain(40);
+  const collapsedScreen = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(!collapsedScreen.some(r => r.includes('FS_OUT_5_0')), 'Ctrl+O collapses tool outputs back to summary in fullscreen');
+  assert.ok(collapsedScreen.some(r => r.includes('● Read 1 file, ran 1 shell command')), 'summary restored after collapse');
+});
+
+test('hot switching regular <-> fullscreen preserves compact tree projection, cold history, and live playback', async t => {
+  const f = await createFixture({ width: 80, height: 24, tuiMode: 'regular', settings: { quietStartup: true } });
+  t.after(() => assert.equal(f.close().remainingTimers, 0));
+  const emit = async event => { await f.emit(event); await f.frame(); };
+  const drain = async (n = 200) => { for (let i = 0; i < n; i++) await f.tick(25); };
+  const runTurn = async tag => {
+    await emit({ type: 'message_start', message: user(`SWITCH_USER_${tag}`) });
+    await emit({ type: 'message_end', message: user(`SWITCH_USER_${tag}`) });
+    const c = { type: 'toolCall', id: `sw-${tag}`, name: 'bash', arguments: { command: `printf ${tag}` } };
+    const msg = thought(`Switch thought ${tag}\ndetail 1\ndetail 2`, [c]);
+    await emit({ type: 'agent_start' });
+    await emit({ type: 'turn_start' });
+    await emit({ type: 'message_start', message: thought('') });
+    await emit({ type: 'message_update', message: msg });
+    await emit({ type: 'message_end', message: msg });
+    await emit({ type: 'tool_execution_start', toolCallId: c.id, toolName: 'bash', args: c.arguments });
+    await emit({ type: 'tool_execution_end', toolCallId: c.id, isError: false, result: { content: [{ type: 'text', text: `OUT_${tag}\nline 2` }], isError: false } });
+    await emit({ type: 'agent_end', messages: [] });
+    await emit({ type: 'agent_settled' });
+    await drain(120);
+  };
+
+  await runTurn('R1');
+  await runTurn('R2');
+  assert.equal(f.mode.renderer.mode, 'regular');
+
+  // Switch regular -> fullscreen
+  assert.equal(f.mode.switchTuiMode('fullscreen'), true);
+  while (await f.frame());
+  assert.equal(f.mode.renderer.mode, 'fullscreen');
+  await runTurn('F1');
+  const fsScreen = f.mode.renderer.getScreenLines().map(f.stripTerminalSequences);
+  assert.ok(fsScreen.some(r => r.includes('SWITCH_USER_F1')), 'turn F1 rendered in fullscreen');
+  assert.ok(fsScreen.some(r => r.includes('● Switch thought F1')), 'turn F1 Thinking folded in fullscreen');
+  assert.ok(fsScreen.some(r => r.includes('100% context left')), 'footer active in fullscreen');
+
+  // Switch fullscreen -> regular
+  assert.equal(f.mode.switchTuiMode('regular'), true);
+  while (await f.frame());
+  assert.equal(f.mode.renderer.mode, 'regular');
+  await runTurn('R3');
+  const regLines = f.mode.renderer.captureRenderState().previousLines.map(f.stripTerminalSequences);
+  for (const tag of ['R1', 'R2', 'F1', 'R3']) {
+    assert.equal(regLines.filter(r => r.includes(`SWITCH_USER_${tag}`)).length, 1, `turn ${tag} appears exactly once after switching back to regular`);
+    assert.equal(regLines.filter(r => r.includes(`● Switch thought ${tag}`)).length, 1, `turn ${tag} thought title appears once`);
+  }
 });

@@ -36,7 +36,7 @@ function agentDir(name, packages, extra = {}) {
   const dir = join(RUN, `agent-${name}`);
   mkdirSync(dir, { recursive: true });
   const settings = { defaultProvider: "ui2tree-e2e", defaultModel: "script", defaultThinkingLevel: "high", tuiMode: "regular",
-    lastChangelogVersion: "1.1.0", theme: "dark", packages, ...extra };
+    lastChangelogVersion: "99.0.0", theme: "dark", packages, ...extra };
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2));
   const tools = join(homedir(), ".pi/agent/bin"); // Pi's fd/rg helpers; linking them avoids a download
   if (existsSync(tools)) symlinkSync(tools, join(dir, "bin"));
@@ -345,6 +345,79 @@ const SCENARIOS = {
     pi.save("resume");
     for (let turn = 1; turn <= 6; turn++) checkToolsTree(resumed, `s${turn}`);
     check(!hasLine(resumed, "DONE n1"), `/resume left "DONE n1" on screen`);
+    await pi.quit();
+  },
+
+  async compact() {
+    // /compact after sealed scrollback history: clears compacted turns, keeps recent turns cold, and reseals cleanly.
+    const pi = new Pi("compact", agentDir("compact", [PLUGIN], { compaction: { keepRecentTokens: 500 } }), project("compact"));
+    await pi.started();
+    for (let turn = 1; turn <= 8; turn++) {
+      await pi.send(`E2E:tools p${turn}`);
+      await pi.untilLine(`DONE p${turn}`, 60_000);
+    }
+    await pi.settle();
+    await pi.send("/compact");
+    await pi.until(screen => screen.includes("[compaction]"), "the compaction summary card");
+    const compacted = await pi.settle();
+    pi.save("compacted");
+    check(!hasLine(compacted, "DONE p1"), "/compact left compacted turn p1 on screen");
+    for (let turn = 2; turn <= 8; turn++) {
+      const count = lines(compacted).filter(line => line.trim() === `DONE p${turn}`).length;
+      check(count <= 1, `"DONE p${turn}" appears ${count} times after /compact`);
+    }
+    for (let turn = 9; turn <= 12; turn++) {
+      await pi.send(`E2E:tools p${turn}`);
+      await pi.untilLine(`DONE p${turn}`, 60_000);
+    }
+    const after = await pi.settle();
+    pi.save("end");
+    for (let turn = 9; turn <= 12; turn++) checkToolsTree(after, `p${turn}`);
+    await pi.quit();
+  },
+
+  async fullscreen() {
+    // Fullscreen mode (TuiAltScreen + ScrollView): compact tree playback, fold, Ctrl+O expand/collapse, and scrolling.
+    const pi = new Pi("fullscreen", agentDir("fullscreen", [PLUGIN], { tuiMode: "fullscreen", theme: "spine-dark" }), project("fullscreen"));
+    const start = await pi.until(screen => screen.includes("context left"), "the plugin footer in fullscreen", { visible: true });
+    check(start.includes("compact-ui2tree.ts"), "the plugin is not listed under [Extensions] in fullscreen");
+    check(hasLine(start, "› Ask Pi to do anything"), "borderless input panel missing in fullscreen");
+    check(/^  script high · .* 100% context left$/m.test(start), "single-line footer missing in fullscreen");
+    await pi.send("E2E:tools fs1");
+    await pi.until(screen => hasLine(screen, "DONE fs1"), '"DONE fs1"', { visible: true });
+    await pi.untilStable("fs1");
+    const done = await pi.settle();
+    checkToolsTree(done, "fs1");
+    pi.key("C-o");
+    const expanded = await pi.until(screen => screen.includes("alpha note") && screen.includes("shell-fs1"), "Ctrl+O expansion in fullscreen", { visible: true });
+    check(expanded.includes("alpha note"), "Ctrl+O did not expand Read output in fullscreen");
+    pi.key("C-o");
+    const collapsed = await pi.until(screen => !screen.includes("alpha note") && screen.includes("● Read 2 files"), "Ctrl+O collapse in fullscreen", { visible: true });
+    check(collapsed.includes("● Read 2 files"), "Ctrl+O did not collapse back to summary in fullscreen");
+    for (let turn = 2; turn <= 6; turn++) {
+      await pi.send(`E2E:tools fs${turn}`);
+      await pi.until(screen => hasLine(screen, `DONE fs${turn}`), `"DONE fs${turn}"`, { visible: true });
+      await pi.untilStable(`fs${turn}`);
+    }
+    await pi.settle();
+    pi.key("PageUp");
+    await pi.until(screen => hasLine(screen, "DONE fs1"), "PageUp scroll to earlier turn in fullscreen", { visible: true });
+    pi.key("PageDown");
+    await pi.until(screen => hasLine(screen, "DONE fs6"), "PageDown scroll back to latest turn in fullscreen", { visible: true });
+    await pi.send("/settings");
+    await sleep(500);
+    tmux("send-keys", "-t", pi.name, "-l", "TUI mode");
+    await sleep(500);
+    pi.key("Enter");
+    await pi.until(screen => screen.includes("TUI mode: regular"), "hot switch fullscreen -> regular", { visible: true });
+    pi.key("Escape");
+    await pi.until(screen => screen.includes("› Ask Pi to do anything"), "settings closed after mode switch", { visible: true });
+    await pi.send("E2E:tools fs7");
+    await pi.untilLine("DONE fs7", 60_000);
+    await pi.untilStable("fs7");
+    const switched = await pi.settle();
+    for (let turn = 1; turn <= 7; turn++) checkToolsTree(switched, `fs${turn}`);
+    pi.save("end");
     await pi.quit();
   },
 

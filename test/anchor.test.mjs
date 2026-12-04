@@ -176,6 +176,10 @@ test("tail protection retains a crossing block at its existing position", () => 
   assert.deepEqual(target[1].rows, ["fixed"], "constraint does not mutate its candidate");
 });
 
+const containerLayout = (container) => container.childLines
+  ? { width: container.childLines.width, children: container.childLines.children.map((component, index) => ({ component, height: container.childLines.parts[index]?.length ?? 0 })) }
+  : container.mouseLayout;
+
 test("regular root keeps Pi input and mouse layout native", (t) => {
   const handlers = new Map();
   compactUi2Tree({ registerCommand() {}, on(name, handler) { handlers.set(name, handler); } });
@@ -187,8 +191,9 @@ test("regular root keeps Pi input and mouse layout native", (t) => {
   root.addChild({ render: () => ["history"] });
   root.addChild(hit);
   assert.deepEqual(root.render(40), ["history", "editor"]);
-  assert.equal(root.mouseLayout.children.length, 2);
-  assert.equal(root.mouseLayout.children[1].component, hit);
+  const layout = containerLayout(root);
+  assert.equal(layout.children.length, 2);
+  assert.equal(layout.children[1].component, hit);
   assert.equal(root.handleMouse({ type: "click", button: "left", x: 0, y: 1, screenX: 0, screenY: 1, width: 40, height: 2 }).handled, true);
 });
 
@@ -211,10 +216,29 @@ test("nested native containers keep Pi's mouse layout for each child frame", (t)
   root.addChild(document);
   root.addChild(hit("editor", ["editor"]));
   assert.deepEqual(root.render(40), ["h", "a0", "b0", "b1", "editor"]);
-  assert.deepEqual(document.mouseLayout, { width: 40, children: [{ component: header, height: 1 }, { component: chat, height: 3 }] });
-  assert.deepEqual(chat.mouseLayout.children.map((entry) => entry.height), [1, 2]);
+  assert.deepEqual(containerLayout(document), { width: 40, children: [{ component: header, height: 1 }, { component: chat, height: 3 }] });
+  assert.deepEqual(containerLayout(chat).children.map((entry) => entry.height), [1, 2]);
   assert.equal(root.handleMouse({ type: "click", button: "left", x: 0, y: 3, screenX: 0, screenY: 3, width: 40, height: 5 }).handled, true);
   assert.deepEqual(clicks, [["b", 1, 2]], "the event reaches the chat child under the pointer");
+});
+
+test("native Container.render after plugin shutdown never reuses synthetic layout lines", (t) => {
+  const handlers = new Map();
+  compactUi2Tree({ registerCommand() {}, on(name, handler) { handlers.set(name, handler); } });
+  handlers.get("session_start")({}, { mode: "tui", ui: { setFooter() {}, setWorkingIndicator() {}, setWorkingMessage() {}, setWidget() {} } });
+  const header = { render: () => ["header"] };
+  const chat = new Container();
+  chat.addChild({ toolName: "bash", args: { command: "echo hi" }, result: { isError: false, content: [{ type: "text", text: "hi" }] }, setExpanded() {}, updateResult() {}, render: () => ["native bash line"] });
+  const document = new Container();
+  document.addChild(header);
+  document.addChild(chat);
+  const root = new Container();
+  root.mode = "regular";
+  root.addChild(document);
+  assert.equal(root.render(40).length >= 2, true);
+  handlers.get("session_shutdown")({}, { mode: "tui", ui: { setWorkingMessage() {}, setWorkingIndicator() {} } });
+  assert.deepEqual(document.render(40), ["header", "native bash line"]);
+  assert.deepEqual(root.render(40), ["header", "native bash line"]);
 });
 
 test("regular mode folds a process block in place under the header", (t) => {

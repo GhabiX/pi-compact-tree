@@ -680,7 +680,7 @@ test("typing in the editor after long history settles and seals updates every fr
   f.draw(); f.settle(); f.draw();
   const state = Container.prototype[Symbol.for("pi-compact-ui2tree/container-render-v1")];
   const caches = () => [...state.caches].map((ref) => ref.deref()).filter(Boolean);
-  assert.ok(caches().some((cache) => cache.sealed !== undefined), "long history is sealed");
+  assert.ok(caches().some((cache) => cache.cold !== undefined), "long history is cold");
   f.editor.setText("");
   f.draw();
   let typed = "";
@@ -690,7 +690,7 @@ test("typing in the editor after long history settles and seals updates every fr
     const rendered = f.draw();
     assert.ok(rendered.previousLines.some((row) => stripTerminalSequences(row).includes(typed)), `screen shows ${typed}`);
     assert.ok(materialize(f.frame().target.blocks).some((row) => stripTerminalSequences(row).includes(typed)), `target rows show ${typed}`);
-    assert.ok(caches().some((cache) => cache.sealed !== undefined), "history stays sealed while typing");
+    assert.ok(caches().some((cache) => cache.cold !== undefined), "history stays cold while typing");
   }
   // Same-height replacements keep the bottom layout and still show the new text.
   const directChildren = [...f.chat.children];
@@ -718,11 +718,14 @@ test("a steady frame reads the sealed rows only where the host materializes them
     }
     return Reflect.get(target, key, receiver);
   } });
-  const proposeSeal = ProjectionCache.prototype.proposeSeal;
-  t.mock.method(ProjectionCache.prototype, "proposeSeal", function (...args) {
-    const proposal = proposeSeal.apply(this, args);
-    if (proposal) proposal.block = { ...proposal.block, rows: counted(proposal.block.rows) };
-    return proposal;
+  const advanceCold = ProjectionCache.prototype.advanceCold;
+  t.mock.method(ProjectionCache.prototype, "advanceCold", function (...args) {
+    const step = advanceCold.apply(this, args);
+    if (step) {
+      step.cold.blocks = step.cold.blocks.map(block => ({ ...block, rows: counted(block.rows) }));
+      this.blocks.splice(0, step.cold.blocks.length, ...step.cold.blocks);
+    }
+    return step;
   });
   const f = fixture(t, { width: 80, history: 0, requests: 2, customEditor: true });
   // Like Pi's header, a Spacer ahead of the chat renders a fresh array every frame.
@@ -730,15 +733,15 @@ test("a steady frame reads the sealed rows only where the host materializes them
   for (let index = 0; index < 10; index += 1) appendRequest(f.chat, f.ui, `STEADY_${index}`);
   f.draw(); f.settle(); f.draw();
   const state = Container.prototype[Symbol.for("pi-compact-ui2tree/container-render-v1")];
-  const sealed = [...state.caches].map((ref) => ref.deref()?.sealed).find(Boolean);
-  assert.ok(sealed, "long history is sealed");
+  const cold = [...state.caches].map((ref) => ref.deref()?.cold).find(Boolean);
+  assert.ok(cold, "long history is cold");
   for (const step of [() => {}, () => f.editor.handleInput("x")]) {
     step();
     reads.clear();
     f.draw();
     const { materialize: copied, ...others } = Object.fromEntries(reads);
-    assert.equal(copied, sealed.block.rows.length, "the host copy reads each sealed row once");
-    // The assembler may look at the final sealed row to space new tail output.
+    assert.equal(copied, cold.blocks.reduce((sum, block) => sum + block.rows.length, 0), "the host copy reads each cold row once");
+    // The assembler may look at the final cold row to space new tail output.
     assert.ok(Object.values(others).reduce((sum, count) => sum + count, 0) <= 1, JSON.stringify(others));
   }
 });
@@ -774,26 +777,25 @@ test("normal height resize unseals static history while Termux heightReflow reta
   f.draw(); f.settle(); f.draw();
   const state = Container.prototype[Symbol.for("pi-compact-ui2tree/container-render-v1")];
   const caches = [...state.caches].map((ref) => ref.deref()).filter(Boolean);
-  assert.ok(caches.some((cache) => cache.sealed !== undefined));
-  let unseals = 0;
+  assert.ok(caches.some((cache) => cache.cold !== undefined));
+  let resets = 0;
   for (const cache of caches) {
-    const orig = cache.unseal.bind(cache);
-    cache.unseal = () => { if (cache.sealed) unseals += 1; return orig(); };
+    const orig = cache.resetCold.bind(cache);
+    cache.resetCold = () => { if (cache.cold) resets += 1; return orig(); };
   }
   f.terminal.rows = 30;
   f.draw({ prefix: false }); f.settle({ prefix: false });
-  assert.ok(unseals > 0, "normal height change resets geometry and unseals static history");
-  // Reseal at the new height, then switch to Termux heightReflow.
+  assert.ok(resets > 0, "normal height change resets geometry and resets cold history");
   f.draw({ prefix: false }); f.settle({ prefix: false }); f.draw({ prefix: false });
-  assert.ok(caches.some((cache) => cache.sealed !== undefined), "resealed after normal height change");
-  unseals = 0;
+  assert.ok(caches.some((cache) => cache.cold !== undefined), "recold after normal height change");
+  resets = 0;
   process.env.TERMUX_VERSION = "test";
   f.terminal.rows = 18;
   f.draw(); f.settle();
-  assert.equal(unseals, 0, "Termux heightReflow retains static sealed history when no playback/paint is pending");
-  const sealed = caches.find((cache) => cache.sealed !== undefined)?.sealed;
-  assert.ok(sealed);
-  assert.equal(f.frame().coordinator.readBlocks().find((block) => block.sealed)?.rows, sealed.block.rows,
-    "the retained sealed block keeps its rows array, so it stays the same block");
-  assert.ok(!f.frame().coordinator.render().owners[0].deferred?.some((entry) => entry.id.endsWith("/sealed")), "the sealed block is not deferred");
+  assert.equal(resets, 0, "Termux heightReflow retains static cold history when no playback/paint is pending");
+  const cold = caches.find((cache) => cache.cold !== undefined)?.cold;
+  assert.ok(cold);
+  for (const block of cold.blocks) assert.equal(f.frame().coordinator.readBlocks().find(b => b.id === block.id)?.rows, block.rows,
+    "each retained canonical block keeps its rows array");
+  assert.ok(!f.frame().coordinator.render().owners[0].deferred?.some((entry) => entry.id.endsWith("/cold")), "the cold block is not deferred");
 });

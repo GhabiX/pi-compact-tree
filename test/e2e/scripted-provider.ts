@@ -19,7 +19,7 @@ const THINKING = "Planning the next step: read the two notes, then check the she
 const respond: FauxResponseFactory = context => {
   const last = context.messages.findLastIndex(message => message.role === "user");
   const step = context.messages.slice(last + 1).filter(message => message.role === "assistant").length;
-  const directive = /E2E:(\w+)\s*(\S*)/.exec(textOf(context.messages[last]?.content)) ?? [];
+  const directive = /^E2E:(\w+)\s*(\S*)/.exec(textOf(context.messages[last]?.content).trim()) ?? [];
   if (directive[1] === "wait") return new Promise(done => setTimeout(() => done(act("", directive[2]!, step)), Number(directive[2])));
   return act(directive[1] ?? "", directive[2] ?? "", step);
 };

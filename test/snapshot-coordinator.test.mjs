@@ -258,20 +258,38 @@ function setup() {
 const structure = (id, rows, shape = "open") => ({ id, kind: "structure", rows, shape });
 const initialSecond = () => structure("second", ["second open", "second body", "second tail"]);
 
-test("relabel merges a static published run into one block and refuses moving or different rows", () => {
-  const c = localFrame([native("a", ["a1"]), native("b", ["b1", "b2"]), native("c", ["c1"])]);
+test("sealing a static prefix preserves each original block ID, shape and source", () => {
+  const blocks = [native("a", ["a1"]), { ...tree("b", 2), sources: ["thinking:b"] }, native("c", ["c1"])];
+  const c = localFrame(blocks);
   const rows = c.render().rows;
   assert.equal(c.observeBoundary(3), undefined, "an unchanged boundary observation publishes nothing and stages nothing");
-  assert.equal(c.relabel(["a", "b"], native("sealed", ["a1", "b1", "x"])), false, "rows must be identical");
-  assert.equal(c.relabel(["a", "c"], native("sealed", ["a1", "c1"])), false, "the run must be contiguous");
-  assert.equal(c.relabel(["a", "b"], native("sealed", ["a1", "b1", "b2"])), true);
-  assert.deepEqual(c.render().rows, rows, "relabel never changes published rows");
-  assert.deepEqual(c.readBlocks().map((block) => block.id), ["sealed", "c"]);
-  assert.equal(c.stage({ blocks: [native("sealed", ["a1", "b1", "b2"]), native("c", ["c1"])], structureKey: "initial" }), "unchanged",
-    "a target that already carries the seal is compatible with the relabeled publication");
-  const moving = localFrame([tree("x", 3), native("y", ["y1"])]);
-  stageLocal(moving, [tree("x", 1, "closed"), native("y", ["y1"])], 100);
-  assert.equal(moving.relabel(["x", "y"], native("sealed", moving.render().rows)), false, "a moving block is never sealed");
+  const cold = blocks.slice(0, 2).map(block => ({ ...block, cold: true }));
+  const target = { blocks: [...cold, blocks[2]], structureKey: "initial" };
+  assert.equal(c.stage(target), "opened");
+  c.publish();
+  assert.deepEqual(c.render().rows, rows, "sealing preserves every frozen byte");
+  assert.deepEqual(c.readBlocks().map(({ id, kind, shape, sources }) => ({ id, kind, shape, sources })),
+    blocks.map(({ id, kind, shape, sources }) => ({ id, kind, shape, sources })));
+  assert.deepEqual(c.readBlocks().map(block => !!block.cold), [true, true, false]);
+  assert.deepEqual(c.render().owners[0].deferred, []);
+  assert.equal(c.hasPending, false);
+  assert.equal(c.stage(target), "unchanged", "the canonical cold blocks are an idempotent target");
+});
+
+test("same-height theme changes update addressable cold blocks without renaming or motion", () => {
+  const plain = [{ ...structure("thinking", ["title", "body"]), sources: ["source"] }, native("tail", ["tail"])];
+  const c = localFrame(plain);
+  const cold = plain.map(block => ({ ...block, cold: true }));
+  stageLocal(c, cold, 0);
+  const themed = cold.map(block => ({ ...block, rows: block.rows.map(row => `\x1b[32m${row}\x1b[0m`) }));
+  const changed = stageLocal(c, themed, 25, "theme:green");
+  assert.deepEqual(changed.rows, themed.flatMap(block => block.rows));
+  assert.deepEqual(changed.blocks.map(block => block.id), plain.map(block => block.id));
+  assert.deepEqual(changed.blocks[0].sources, ["source"]);
+  assert.ok(changed.blocks.every(block => block.cold && block.phase === "stable"));
+  assert.deepEqual(changed.deferred, []);
+  assert.equal(c.hasPending, false);
+  assert.equal(c.advanceTo(1000), undefined);
 });
 
 test('shared owner blocks are stable until the next publication and public renders stay isolated', () => {
@@ -549,7 +567,7 @@ test("interleaved topology changes and viewport advances preserve frozen bytes a
   assert.equal(coordinator.hasPending, false);
 });
 
-test("a sealed block is the same block while its rows are the same array, and is never read", () => {
+test("a cold block is the same block while its rows are the same array, and is never read", () => {
   // The plain coordinator: the host view would read every row when it materializes.
   const coordinator = new FrameCoordinator();
   const reads = [];
@@ -557,16 +575,77 @@ test("a sealed block is the same block while its rows are the same array, and is
     if (typeof key === "string" && /^\d+$/.test(key)) reads.push(key);
     return Reflect.get(target, key, receiver);
   } });
-  const sealed = { id: "sealed", kind: "native", shape: "sealed", sealed: true, rows };
+  const cold = { id: "cold", kind: "native", shape: "cold", cold: true, rows };
   const tail = (row) => ({ id: "tail", kind: "native", shape: "tail", rows: [row] });
-  coordinator.register({ blocks: [sealed, tail("T0")], structureKey: "k" });
+  coordinator.register({ blocks: [cold, tail("T0")], structureKey: "k" });
   coordinator.publish();
   coordinator.observeBoundary(2);
   reads.length = 0;
-  assert.equal(coordinator.stage({ blocks: [sealed, tail("T0")], structureKey: "k" }), "unchanged");
-  assert.equal(coordinator.stage({ blocks: [sealed, tail("T1")], structureKey: "k" }), "opened");
+  assert.equal(coordinator.stage({ blocks: [cold, tail("T0")], structureKey: "k" }), "unchanged");
+  assert.equal(coordinator.stage({ blocks: [cold, tail("T1")], structureKey: "k" }), "opened");
   coordinator.publish();
-  assert.deepEqual(reads, [], "staging and publishing compare the sealed rows by identity only");
-  assert.equal(coordinator.stage({ blocks: [{ ...sealed, rows: ["H0", "H1"] }, tail("T1")], structureKey: "k" }), "opened",
-    "a new sealed array is a new block");
+  assert.deepEqual(reads, [], "staging and publishing compare the cold rows by identity only");
+  assert.equal(coordinator.stage({ blocks: [{ ...cold, rows: ["H0", "H1"] }, tail("T1")], structureKey: "k" }), "opened",
+    "a new cold array is a new block");
 });
+
+for (const boundary of [4, 6]) test(`canonical cold IDs survive a frozen boundary at ${boundary} while a visible neighbor moves`, () => {
+  const header = native("component:2", ["h1", "h2"]);
+  const history = { ...structure("component:4/thinking:1", ["old1", "old2"]), sources: ["thinking:1"] };
+  const crossing = native("component:4/native:9", ["old3", "old4", "old5"]);
+  const visible = tree("component:4/thinking:2", 5);
+  const footer = native("component:8", ["footer"]);
+  const blocks = [header, history, crossing, visible, footer];
+  const coordinator = localFrame(blocks);
+  coordinator.observeAvailableBoundary(boundary);
+  const frozen = coordinator.render().rows.slice(0, boundary);
+  const cold = [header, history, crossing].map(block => ({ ...block, cold: true }));
+  const folded = tree(visible.id, 1, "closed");
+  const pending = stageLocal(coordinator, [...cold, folded, footer], 0);
+  const deadline = pending.blocks.find(block => block.id === visible.id).deadlineAt;
+  assert.equal(coordinator.hasPending, true);
+  const midpoint = coordinator.advanceTo(300)[0];
+  const changed = stageLocal(coordinator, [cold[0], { ...cold[1], rows: ["NEW1", "NEW2"] }, cold[2], folded, footer], 325);
+  assert.equal(changed.blocks.find(block => block.id === visible.id).deadlineAt, deadline, "history changes cannot restart a neighbor's motion");
+  assert.equal(changed.blocks.find(block => block.id === visible.id).progress, midpoint.blocks.find(block => block.id === visible.id).progress);
+  assert.ok(changed.deferred.some(block => block.id === history.id && block.reason === "frozen-block"));
+  const frames = [pending, midpoint, changed];
+  for (let now = 350; now <= deadline; now += 25) frames.push(coordinator.advanceTo(now)[0]);
+  frames.push(coordinator.commit()[0]);
+  for (const frame of frames) {
+    assert.deepEqual(frame.rows.slice(0, boundary), frozen, "I1: every publication preserves the exact frozen bytes");
+    assert.deepEqual(frame.blocks.map(block => block.id), blocks.map(block => block.id), "neither sealing nor motion renames a block");
+    assert.deepEqual(frame.blocks.find(block => block.id === history.id).rows, history.rows);
+    assert.deepEqual(frame.blocks.find(block => block.id === history.id).sources, history.sources);
+  }
+  assert.deepEqual(frames.at(-1).rows, [...header.rows, ...history.rows, ...crossing.rows, ...folded.rows, ...footer.rows]);
+  assert.equal(coordinator.hasPending, false);
+});
+
+test("stationary cold span skips cold blocks in paint runs, grows incrementally and invalidates on cold edits", () => {
+  const header = native("header", ["h0", "h1"]);
+  const coldA = { ...native("c:1", ["c1a", "c1b"]), cold: true };
+  const coldB = { ...structure("c:2", ["c2a"]), cold: true, sources: ["src:2"] };
+  const live = { ...tree("live", 2), playback: true, paint: [{ id: "p:live", text: "shown", from: 0, to: 2 }] };
+  const footer = native("footer", ["f0"]);
+  const coordinator = localFrame([header, coldA, coldB, live, footer]);
+
+  assert.equal(coordinator.publishedHeight, 8);
+  const runs = coordinator.readPaintRuns();
+  assert.equal(runs.length, 2, "head and tail around the cold span remain paint-addressable");
+  assert.equal(runs[0].offset, 0);
+  assert.deepEqual(runs[0].blocks.map((b) => b.id), ["header"]);
+  assert.equal(runs[1].offset, 5, "tail offset skips header (2) + coldSpan (3)");
+  assert.deepEqual(runs[1].blocks.map((b) => b.id), ["live", "footer"]);
+
+  const coldC = { ...native("c:3", ["c3a", "c3b"]), cold: true };
+  const nextLive = { ...live, rows: ["live 0", "live 1 updated"], paint: [{ id: "p:live", text: "shown2", from: 0, to: 2 }] };
+  stageLocal(coordinator, [header, coldA, coldB, coldC, nextLive, footer], 25);
+  assert.equal(coordinator.publishedHeight, 10);
+  assert.equal(coordinator.readPaintRuns()[1].offset, 7, "appended cold block extends stationary span height");
+
+  const recoloredA = { ...coldA, rows: ["C1A", "C1B"] };
+  const updated = stageLocal(coordinator, [header, recoloredA, coldB, coldC, nextLive, footer], 50);
+  assert.deepEqual(updated.rows.slice(2, 4), ["C1A", "C1B"], "replacing a cold block invalidates the span cleanly");
+});
+

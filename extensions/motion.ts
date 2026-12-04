@@ -1,14 +1,11 @@
-/** Frames for Pi's working loader and compact elapsed time. */
-
+/** Frames for Pi's working loader, 25ms reveal clock, and compact elapsed time. */
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { spineSuccess } from "./colors.ts";
 
 export const WORKING_INDICATOR_INTERVAL_MS = 25;
+export const MOTION_TICK_MS = 25;
 
 export function workingIndicatorFrames(theme: Pick<Theme, "bold">): string[] {
-  // A green marker that grows from a dot to ϒ and back, one 2700ms cycle.
-  // Pi accepts fixed ticks: repeating frames preserves the holds without a
-  // plugin animation timer. Nearest-tick phase boundaries differ by <=10ms.
   const phases = [
     [900, ".", "dim"],
     [1200, ".", "bold"],
@@ -24,14 +21,10 @@ export function workingIndicatorFrames(theme: Pick<Theme, "bold">): string[] {
     const endTick = Math.round(endMs / WORKING_INDICATOR_INTERVAL_MS);
     const count = endTick - previousTick;
     previousTick = endTick;
-    // The palette is fixed; SGR 2 only controls the phase intensity.
     const text = emphasis === "bold" ? theme.bold(glyph) : emphasis === "dim" ? `\x1b[2m${glyph}\x1b[22m` : glyph;
     return Array<string>(count).fill(spineSuccess(text));
   });
 }
-
-/** Session reveal clock. This is not the working-indicator timer. */
-export const MOTION_TICK_MS = 25;
 
 export type MotionSample = Readonly<{ now: number; elapsedMs: number }>;
 
@@ -48,14 +41,16 @@ export type MotionScheduler = {
   now: () => number;
 };
 
-function defaultClock(): MotionClock {
-  return {
-    setInterval: (callback, delay) => globalThis.setInterval(callback, delay),
-    clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof setInterval>),
-  };
-}
+const defaultClock = (): MotionClock => ({
+  setInterval: (callback, delay) => globalThis.setInterval(callback, delay),
+  clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof setInterval>),
+});
 
-/** One tick renders at most once. An empty set does not keep the timer. */
+let current: MotionScheduler | undefined;
+let currentRender: (() => void) | undefined;
+let activeSample: MotionSample | undefined;
+const motionTickHooks = new Set<(sample: MotionSample) => void>();
+
 export function createMotionScheduler(
   requestRender: () => void,
   clock: MotionClock = defaultClock(),
@@ -63,13 +58,9 @@ export function createMotionScheduler(
 ): MotionScheduler {
   const keys = new Set<object>();
   const now = clock.now ?? (() => performance.now());
-  let timer: unknown;
-  let previous = 0;
-  let stopped = false;
+  let timer: unknown, previous = 0, stopped = false;
   const stopTimer = () => {
-    if (timer === undefined) return;
-    clock.clearInterval(timer);
-    timer = undefined;
+    if (timer !== undefined) { clock.clearInterval(timer); timer = undefined; }
   };
   return {
     arm(key) {
@@ -94,8 +85,7 @@ export function createMotionScheduler(
       }, tickMs);
     },
     clear(key) {
-      if (!keys.delete(key) || keys.size > 0) return;
-      stopTimer();
+      if (keys.delete(key) && keys.size === 0) stopTimer();
     },
     stop() {
       stopped = true;
@@ -106,24 +96,12 @@ export function createMotionScheduler(
   };
 }
 
-let current: MotionScheduler | undefined;
-let currentRender: (() => void) | undefined;
-let activeSample: MotionSample | undefined;
-const motionTickHooks = new Set<(sample: MotionSample) => void>();
-
-/** One time source for semantic ingress and every participant in a frame. */
-export function motionNow(): number {
-  return activeSample?.now ?? current?.now() ?? performance.now();
-}
-
-export function addMotionTick(hook: (sample: MotionSample) => void): () => void {
+export const motionNow = (): number => activeSample?.now ?? current?.now() ?? performance.now();
+export const addMotionTick = (hook: (sample: MotionSample) => void): (() => void) => {
   motionTickHooks.add(hook);
   return () => motionTickHooks.delete(hook);
-}
-
-export function hasMotionScheduler(): boolean {
-  return current !== undefined;
-}
+};
+export const hasMotionScheduler = (): boolean => current !== undefined;
 
 export function attachMotionScheduler(requestRender: () => void, clock?: MotionClock): void {
   if (currentRender === requestRender && current) return;
@@ -133,17 +111,11 @@ export function attachMotionScheduler(requestRender: () => void, clock?: MotionC
 }
 
 export function detachMotionScheduler(requestRender: () => void): void {
-  if (currentRender !== requestRender) return;
-  stopMotion();
+  if (currentRender === requestRender) stopMotion();
 }
 
-export function armMotion(key: object): void {
-  current?.arm(key);
-}
-
-export function clearMotion(key: object): void {
-  current?.clear(key);
-}
+export const armMotion = (key: object): void => { current?.arm(key); };
+export const clearMotion = (key: object): void => { current?.clear(key); };
 
 export function stopMotion(): void {
   current?.stop();

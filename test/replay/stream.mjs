@@ -73,6 +73,7 @@ async function draw(label,{drawn=false}={}){
   // Production deliberately invokes native Container.render directly for live bottom regions.
   // Read its actual child-height cache instead of an instance wrapper that is bypassed.
   const nativeRegionHeights=root.children.slice(1).map(region=>{
+    if(region.childLines?.parts)return region.childLines.parts.reduce((n,part)=>n+part.length,0);
     assert.ok(region.mouseLayout?.children,'native region must have actual render layout');
     return region.mouseLayout.children.reduce((n,child)=>n+child.height,0);
   });

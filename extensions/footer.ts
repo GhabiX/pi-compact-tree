@@ -1,4 +1,4 @@
-/** Pure projection of the current model, working directory and context budget. */
+/** Pure single-line footer projection: model, thinking level, cwd, and remaining context. */
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -15,29 +15,21 @@ export type FooterSnapshot = {
 type FooterTheme = Pick<Theme, "getFgAnsi" | "fg">;
 
 export function formatCwd(cwd: string, home = homedir()): string {
-  const resolvedCwd = resolve(cwd);
-  const resolvedHome = resolve(home);
-  const relativePath = relative(resolvedHome, resolvedCwd);
-  const insideHome = relativePath === "" || (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
-  if (!insideHome) return cwd;
-  return relativePath === "" ? "~" : `~${sep}${relativePath}`;
+  const rel = relative(resolve(home), resolve(cwd));
+  const insideHome = rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  return !insideHome ? cwd : rel === "" ? "~" : `~${sep}${rel}`;
 }
 
-function sanitize(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ")
-    .replace(/ +/gu, " ").trim();
-}
+const sanitize = (text: string): string =>
+  stripTerminalSequences(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ").replace(/ +/gu, " ").trim();
 
-/** Draw accents at 85% saturation without changing Pi's chosen color mode. */
 function accent(theme: FooterTheme, key: "syntaxType" | "syntaxString", text: string): string {
   let ansi = theme.getFgAnsi(key);
   const rgb = /^\x1b\[38;2;(\d+);(\d+);(\d+)m$/u.exec(ansi);
   if (rgb) {
-    const channels = rgb.slice(1).map(Number);
-    const luma = Math.floor((77 * channels[0] + 150 * channels[1] + 29 * channels[2]) / 256);
-    const softened = channels.map((channel) => Math.floor((channel * 85 + luma * 15 + 50) / 100));
-    ansi = `\x1b[38;2;${softened.join(";")}m`;
+    const [r, g, b] = rgb.slice(1).map(Number);
+    const luma = Math.floor((77 * r + 150 * g + 29 * b) / 256);
+    ansi = `\x1b[38;2;${[r, g, b].map((c) => Math.floor((c * 85 + luma * 15 + 50) / 100)).join(";")}m`;
   }
   return `${ansi}${text}\x1b[39m`;
 }
@@ -54,16 +46,13 @@ export function renderFooter(snapshot: FooterSnapshot, width: number, theme: Foo
   const remaining = typeof percent === "number" && Number.isFinite(percent)
     ? Math.round(100 - Math.max(0, Math.min(100, percent))) : undefined;
   const context = remaining === undefined ? "" : `${remaining}% ${safeWidth >= 60 ? "context left" : "left"}`;
-  // Keep an intact label and some model identity; omit context at extreme widths.
   const right = context && available >= visibleWidth(context) + 2 + Math.min(8, visibleWidth(identity)) ? context : "";
   const leftBudget = available - (right ? visibleWidth(right) + 2 : 0);
   const compactModel = truncateToWidth(identity, leftBudget, "…");
   let left = accent(theme, "syntaxType", compactModel);
   const pathBudget = leftBudget - visibleWidth(compactModel) - 3;
   const path = sanitize(formatCwd(snapshot.cwd, snapshot.home));
-  if (path && pathBudget >= 4) {
-    left += theme.fg("dim", " · ") + accent(theme, "syntaxString", truncateToWidth(path, pathBudget, "…"));
-  }
+  if (path && pathBudget >= 4) left += theme.fg("dim", " · ") + accent(theme, "syntaxString", truncateToWidth(path, pathBudget, "…"));
   const start = " ".repeat(inset) + left;
   if (!right) return [start];
   const gap = safeWidth - rightInset - visibleWidth(start) - visibleWidth(right);

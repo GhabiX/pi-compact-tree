@@ -14,7 +14,7 @@ The same session, with and without the extension:
 
 - **Display only.** The extension projects Pi's existing components into a shorter view without modifying the transcript, session history, or tool execution. Disable it to return to Pi's default view; RPC, JSON, and print modes stay native.
 - **One step, one line.** The process renders as a flat list of entries in source order: thinking, edits and writes, notices such as provider errors, and groups of consecutive tool calls. Each group shows one summary sentence plus one line per failed call, so twenty reads collapse into a single line.
-- **Never far behind the agent.** All motion follows a single clock set to a musical meter (♩ = 100, one row per sixteenth note). Live text streams at its arrival rate plus any accumulated backlog. Entries that have not started playing when newer entries arrive enter directly in their final, folded form. Once the model stops, the display needs at most the remainder of the current entry, one rest, and one bar to catch up, however long the backlog was.
+- **Never far behind the agent.** While following live output, all motion follows a single clock set to a musical meter (♩ = 100, one row per sixteenth note). Live text streams at its arrival rate plus any accumulated backlog. Entries that have not started playing when newer entries arrive enter directly in their final, folded form. Once the model stops, the display needs at most the remainder of the current entry, one rest, and one bar to catch up, however long the backlog was.
 - **Pi still draws the text.** Pi itself renders assistant replies, user messages, and diagnostics while the extension controls only how much of them is shown, keeping terminal links, mouse regions, and line wrapping native.
 
 ## Features
@@ -24,6 +24,7 @@ The same session, with and without the extension:
 - Edits and writes keep their own entries: an edit shows a short diff (`Updated src/price.js with 1 addition and 1 removal`), a write one line (`Wrote 12 lines to src/price.js`).
 - Ctrl+O keeps Pi's shortcut. Expanded, each tool block and each thinking body shows at most eight rows; an edit's diff keeps up to 20.
 - A borderless input panel and a single-line footer: `model thinking · directory` on the left, `72% context left` on the right.
+- Regular and fullscreen terminal modes, including live switching in `/settings`; the same compact entries, input panel, and footer work in both.
 - Two bundled themes: `spine-dark` and `spine-light`.
 
 ## Install
@@ -32,11 +33,7 @@ The same session, with and without the extension:
 pi install npm:@spinejit/pi-compact-tree
 ```
 
-The extension is built for Pi's regular terminal mode. Because Pi defaults to fullscreen mode, set this in `/settings` or in `~/.pi/agent/settings.json`:
-
-```json
-{ "tuiMode": "regular" }
-```
+Both Pi terminal modes are supported: `fullscreen` (Pi's default) and `regular`. Select either in `/settings` or set `"tuiMode": "regular"` / `"tuiMode": "fullscreen"` in `~/.pi/agent/settings.json`. You can switch during playback without restarting the session.
 
 Optionally select a bundled theme in `/settings`, or set `"theme": "spine-dark"`. Themes are registered only when the package is installed, not when the entry file is loaded directly with `-e`.
 
@@ -44,22 +41,35 @@ Do not combine this package with other extensions that redraw the chat (`pi-quie
 
 ## How it works
 
-Entries enter one at a time in source order. Once a playing entry finishes, the display rests until the next beat before the next entry enters, so only the newest entry moves at any moment. Each row of motion takes one sixteenth note (150 ms), and transitions taller than sixteen rows compress into a single bar. Growing, folding, and Ctrl+O toggles all share the same motion model, and each step is verified against what Pi actually drew on screen before the next step starts.
+Entries enter one at a time in source order. Once a playing entry finishes, the display rests until the next beat before the next entry enters, so only the newest entry moves at any moment. Each row of motion takes one sixteenth note (150 ms), and transitions taller than sixteen rows compress into a single bar. Growing and folding share the same motion model. Visible playback advances on receipts checked against Pi's completed screen; fullscreen Ctrl+O changes apply immediately.
 
-Because terminal scrollback above the viewport cannot be rewritten, the extension keeps those bytes as drawn and seals finished sections of history so they are never projected again. Row concatenation and Pi's line diff still scale with total history length: on a restored 2000-turn history (about 22 000 rows), an idle frame took about 14 ms and an animated frame about 20 ms, within the 25 ms frame clock (measured in October 2026 with Pi 1.1).
+In regular mode, rows above the viewport keep their drawn bytes during ordinary playback; folding across that boundary is deferred. Explicit Ctrl+O conflicts, geometry resets, or chat rebuilds can trigger a native full redraw. Fullscreen history stays addressable and can be reprojected after theme or content changes. If you scroll away from live output, offscreen prefixes may advance in the document buffer, but do not count as drawn until you return to the playback frontier and the screen matches. Overlays acknowledge neither drawing nor offscreen progress.
+
+Settled prefixes reuse slices of their original blocks without merging or renaming them. They retain their component entries and subtree mutation hooks; invalidated addressable history is projected again. When cold block references hold, the coordinator reuses stationary cold spans to skip cold-history map construction, reconciliation, object reallocation, and paint-receipt scans, while still verifying block references and copying rows for Pi's layout and diff. See [the v2 design and invariants](doc/DESIGN_V2.md).
 
 The input panel reuses Pi's own editor object, so paste markers, undo, history, completion, and shortcuts keep working. Pressing Esc or submitting a message preserves Pi's native interrupt and steer behavior while immediately skipping any unplayed display backlog from the previous answer.
 
 ## Limits
 
-- Regular mode only; fullscreen mode is not supported.
-- Parts of an entry that have already scrolled into terminal scrollback remain as drawn and may not fold into a single line.
-- In a terminal around eight rows tall, the eight-row thinking window cannot fit in the viewport and playback pauses until the terminal height increases.
-- Not covered by tests: Termux, manual mouse use, images, very large dynamic overlays, and alternate screen.
+- In regular mode, parts of an entry already in terminal scrollback may not fold into a single line. Fullscreen uses Pi's scrollable transcript, not terminal scrollback.
+- Mouse routing and scrolling remain Pi's responsibility. Automated scroll tests do not establish manual mouse/selection behavior across terminals; screen text changed by search or selection cannot acknowledge playback.
+- Very small terminals leave less room for chat, input, and widgets; not all can remain visible at once.
+- Real-terminal coverage remains limited for Termux, mouse use, images, and very large dynamic overlays.
+
+## 0.2.2 fixes
+
+- Adapt container layout reads/writes and render return types for Pi 1.6.0–1.8.0 (`Container.childLines` + read-only cached render arrays) while preserving compatibility with Pi 1.3.0–1.5.x (`Container.mouseLayout`).
+
+## 0.2.1 fixes
+
+- Prevent queued, running, or streaming sources from being retired behind a later cold boundary.
+- Check fullscreen receipts against the actual layout and final screen body columns; separate offscreen buffer progress from real drawing, and withhold receipts under overlays.
+- Reproject mutable cold history after theme/style changes, native `setText`, or component `invalidate()` updates; preserve canonical block IDs and entries without synthetic cold blocks, while skipping stationary cold spans during reconciliation and receipt checks.
+- Rebind render/input adapters on mode switches while retaining live flow progress; clean up hooks, clocks, caches, and terminal listeners on reload without stacking wrappers.
 
 ## Compatibility
 
-Tested with Pi 1.3.0 and 1.4.0 on Node 22.23. Requires Node >= 22.19. Because the extension adapts to the component structure of Pi's regular-mode UI, a new Pi version may require an updated version of this package. Pi's packages are `"*"` peer dependencies.
+Tested with Pi 1.3.0, 1.4.0, 1.5.1, and 1.8.0 on Node >= 22.19. Because the extension adapts to Pi's internal component structure and both terminal renderers, a new Pi version may require an updated version of this package. Pi's packages are `"*"` peer dependencies.
 
 ## Development
 

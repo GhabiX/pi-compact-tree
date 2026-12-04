@@ -114,7 +114,7 @@ test("projection reads do not reclassify, advance paint or observe unprepared mu
   cache.dispose();
 });
 
-test("a sealed prefix keeps its rows, stops observing its sources and matches an unsealed suffix", () => {
+test("a sealed prefix keeps its rows, entries and hooks, stops observing its sources and matches an unsealed suffix", (t) => {
   const ids = new WeakMap();
   let next = 0;
   const identify = (source) => {
@@ -136,22 +136,40 @@ test("a sealed prefix keeps its rows, stops observing its sources and matches an
     nativeBlocks: (component, rows) => [{ id: identify(component), kind: "native", shape: "native", rows }],
   };
   const cache = new HostRowsCache(identify);
+  t.after(() => cache.dispose());
+  const originalUpdate = children[1].updateResult;
   const full = cache.prepare(children, 80, options);
-  const proposal = cache.proposeSeal(full.rows.length, full.blocks.map((block) => ({ ...block, phase: "stable" })));
-  assert.equal(proposal.count, 5, "the seal ends before the last frozen pure native boundary");
-  assert.deepEqual(proposal.block.rows, full.rows.slice(0, proposal.block.rows.length));
-  cache.commitSeal(proposal);
+  const entries = [...cache.entries];
+  const hookedUpdate = children[1].updateResult;
+  assert.notEqual(hookedUpdate, originalUpdate);
+  const published = full.blocks.map((block) => ({ ...block, phase: "stable" }));
+  const step = cache.advanceCold(full.rows.length, published);
+  assert.equal(step.cold.count, 5, "the cold prefix ends before the last frozen pure native boundary");
+  assert.deepEqual(step.cold.blocks, published.slice(0, step.replaced.length).map(block => ({ ...block, cold: true })));
+  assert.deepEqual(step.cold.blocks.map(block => block.id), step.replaced, "sealing preserves every original block ID");
+  assert.deepEqual(step.cold.blocks.flatMap(block => block.rows), full.rows.slice(0, step.cold.blocks.reduce((sum, block) => sum + block.rows.length, 0)));
+  assert.equal(cache.entries.length, entries.length, "canonical entries are not discarded");
+  entries.forEach((entry, index) => assert.equal(cache.entries[index], entry));
+  assert.equal(children[1].updateResult, hookedUpdate, "cold sources retain their mutation hooks");
   const before = reads.get(children[0]);
-  assert.deepEqual(cache.prepare(children, 80, options).rows, full.rows, "sealed output is byte-identical");
-  assert.equal(reads.get(children[0]), before, "sealed sources are no longer observed");
+  assert.deepEqual(cache.prepare(children, 80, options).rows, full.rows, "cold output is byte-identical");
+  assert.equal(reads.get(children[0]), before, "cold sources are no longer observed");
   children.push(processCard("edit"), user("USER 4"));
-  const fresh = new HostRowsCache(identify).prepare(build(), 80, options);
-  assert.deepEqual(cache.prepare(children, 80, options).rows, fresh.rows, "an appended suffix matches an unsealed projection");
-  cache.prepare(children, 40, options);
-  assert.ok(reads.get(children[0]) > before, "a width change unseals and observes history again");
+  const reference = new HostRowsCache(identify);
+  t.after(() => reference.dispose());
+  const fresh = reference.prepare(build(), 80, options);
+  const appended = cache.prepare(children, 80, options);
+  assert.deepEqual(appended.rows, fresh.rows, "an appended suffix matches an unsealed projection");
+  assert.deepEqual(appended.blocks.slice(0, step.cold.blocks.length), step.cold.blocks, "an appended suffix does not rename history");
+  children[1].updateResult({ isError: true, content: [{ type: "text", text: "COLD_UPDATE" }] });
+  assert.equal(entries[1].dirty, true, "the retained mutation hook still marks the canonical entry dirty");
+  assert.deepEqual(cache.prepare(children, 80, options).rows, appended.rows, "an immutable frozen prefix keeps its bytes after a source update");
+  const resized = cache.prepare(children, 40, options);
+  assert.ok(reads.get(children[0]) > before, "a width change resets cold prefix and observes history again");
+  assert.match(resized.rows.join("\n"), /COLD_UPDATE/, "rebuilding history sees the hooked source update");
 });
 
-test("a seal followed only by native rows keeps the assembled output", () => {
+test("a cold prefix followed only by native rows keeps the assembled output", () => {
   const ids = new WeakMap();
   let next = 0;
   const identify = (source) => {
@@ -167,12 +185,11 @@ test("a seal followed only by native rows keeps the assembled output", () => {
   };
   const cache = new HostRowsCache(identify);
   const full = cache.prepare(children, 80, options);
-  const proposal = cache.proposeSeal(full.rows.length, full.blocks.map((block) => ({ ...block, phase: "stable" })));
-  assert.equal(proposal.count, 3, "the seal covers the only process");
-  cache.commitSeal(proposal);
-  const sealed = cache.prepare(children, 80, options);
-  assert.notEqual(sealed.kind, "fallback", "native rows after a seal are not a native-only container");
-  assert.deepEqual(sealed.rows, full.rows, "history is not rendered a second time");
+  const step = cache.advanceCold(full.rows.length, full.blocks.map((block) => ({ ...block, phase: "stable" })));
+  assert.equal(step.cold.count, 3, "the cold prefix covers the only process");
+  const cold = cache.prepare(children, 80, options);
+  assert.notEqual(cold.kind, "fallback", "native rows after a cold prefix are not a native-only container");
+  assert.deepEqual(cold.rows, full.rows, "history is not rendered a second time");
 });
 
 test("prepared-row reuse observes unhooked native rows and row ownership", () => {
@@ -317,13 +334,13 @@ test('topology churn bounds owned receipts and never replays its surviving title
  }
  cache.dispose();stopMotion();
 });
-test('cold history and sealed live sources keep no heavy Flow and reenter cold on unseal',()=>{
+test('cold history and retired live sources keep no heavy Flow and reenter cold on resetCold',()=>{
  attachMotionScheduler(()=>{}, {now:()=>0,setInterval:()=>1,clearInterval(){}});
  const cache=new HostRowsCache(),children=[];for(let i=0;i<100;i++)children.push(thinkingCard('x'.repeat(10000),{playbackSource:false}),{render:()=>['USER '+i]});
  const o={...options(),confirmPaint:true,nativeBlocks:(c,rows)=>[{id:'n'+children.indexOf(c),kind:'native',rows,shape:'native'}]};
  const before=cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,0);
- const proposal=cache.proposeSeal(before.rows.length,before.blocks.map(b=>({...b,phase:'stable'})));cache.commitSeal(proposal);
- assert.equal(cache.gate.flows.size,0);assert.equal(cache.gate.settled.size,0);cache.unseal();cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,0);
+ assert.ok(cache.advanceCold(before.rows.length,before.blocks.map(b=>({...b,phase:'stable'}))));
+ assert.equal(cache.gate.flows.size,0);assert.equal(cache.gate.settled.size,0);cache.resetCold();cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,0);
  cache.dispose();stopMotion();
 });
 test('paint coordinates returned by read are isolated from publication metadata',()=>{
@@ -331,67 +348,64 @@ test('paint coordinates returned by read are isolated from publication metadata'
  cache.prepare([processCard('bash',{playbackSource:true})],80,o);const copy=cache.read(),original=cache.read().blocks[0].paint[0].from;
  copy.blocks[0].paint[0].from=999;assert.equal(cache.read().blocks[0].paint[0].from,original);cache.dispose();stopMotion();
 });
-test('a completed live body releases its heavy state at seal and stays cold after unseal',()=>{
+test('a completed live body releases its heavy state at advanceCold and stays cold after resetCold',()=>{
  let now=0;attachMotionScheduler(()=>{}, {now:()=>now,setInterval:()=>1,clearInterval(){}});const cache=new HostRowsCache(),body='sealed live '.repeat(1000),thinking=thinkingCard(body,{playbackSource:true,playbackEnded:false}),native={render:()=>['USER']},children=[thinking,native];
  const o={...options(),confirmPaint:true,nativeBlocks:(c,rows)=>[{id:'native',kind:'native',rows,shape:'native'}]};
  for(let i=0;i<600;i++){now=i*25;cache.gate.advance({now,elapsedMs:25});for(const b of cache.prepare(children,80,o).blocks??[])for(const p of b.paint??[])cache.acknowledge(p.id,p.text);}
  const [id,flow]=[...cache.gate.flows][0];assert.equal(flow.drawn,body);assert.equal(cache.gate.flowComplete(id,body),true);
  cache.gate.acknowledge(`settle:${id}`, 'settled');thinking.playbackEnded=true;cache.invalidate();now += 1_000;const r=cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,1);
- const proposal=cache.proposeSeal(r.rows.length,r.blocks.map(b=>({...b,phase:'stable'})));assert.ok(proposal);cache.commitSeal(proposal);
- assert.equal(cache.gate.flows.size,0);assert.equal(cache.gate.settled.size,0);cache.unseal();cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,0);cache.dispose();stopMotion();
+ assert.ok(cache.advanceCold(r.rows.length,r.blocks.map(b=>({...b,phase:'stable'}))));
+ assert.equal(cache.gate.flows.size,0);assert.equal(cache.gate.settled.size,0);cache.resetCold();cache.prepare(children,80,o);assert.equal(cache.gate.flows.size,0);cache.dispose();stopMotion();
 });
 test('a source losing its process role releases its owned receipts without removing the component',()=>{
  attachMotionScheduler(()=>{}, {now:()=>0,setInterval:()=>1,clearInterval(){}});const cache=new HostRowsCache(),card=processCard('bash',{playbackSource:true}),o={...options(),confirmPaint:true,classify:c=>c.hidden?undefined:c};
  for(let i=0;i<3;i++)for(const b of cache.prepare([card],80,o).blocks??[])for(const p of b.paint??[])cache.acknowledge(p.id,p.text);
  assert.ok(cache.gate.settled.size>0);card.hidden=true;card.updateResult({content:[],isError:false});cache.prepare([card],80,o);assert.equal(cache.gate.settled.size,0);cache.dispose();stopMotion();
 });
-test('in-place replacement of a sealed child unseals while invalidate keeps the frozen prefix',()=>{
+test('in-place replacement of a cold child resets the cold prefix while invalidate keeps it',()=>{
  const user=text=>({render(){return ['',text];}});
  const children=[thinkingCard('OLD_BODY'),user('NATIVE_1'),thinkingCard('TAIL_BODY')];
  const o={...options(),confirmPaint:true,nativeBlocks:(c,rows)=>[{id:'n',kind:'native',shape:'native',rows}]};
  const cache=new HostRowsCache();
  const first=cache.prepare(children,80,o);
- const proposal=cache.proposeSeal(first.rows.length,first.blocks.map(b=>({...b,phase:'stable'})));
- assert.ok(proposal);cache.commitSeal(proposal);assert.ok(cache.sealed);
+ assert.ok(cache.advanceCold(first.rows.length,first.blocks.map(b=>({...b,phase:'stable'}))));assert.ok(cache.cold);
  children[0]=thinkingCard('NEW_BODY');
  const replacedPrefix=cache.prepare(children,80,o);
- assert.equal(cache.sealed,undefined,'replacing a sealed child in place unseals the cache');
+ assert.equal(cache.cold,undefined,'replacing a cold child in place resets the cold prefix');
  assert.doesNotMatch(replacedPrefix.rows.join('\n'),/OLD_BODY/);
  assert.match(replacedPrefix.rows.join('\n'),/NEW_BODY/);
- const reseal=cache.proposeSeal(replacedPrefix.rows.length,replacedPrefix.blocks.map(b=>({...b,phase:'stable'})));
- assert.ok(reseal);cache.commitSeal(reseal);assert.ok(cache.sealed);
+ assert.ok(cache.advanceCold(replacedPrefix.rows.length,replacedPrefix.blocks.map(b=>({...b,phase:'stable'}))));assert.ok(cache.cold);
  children[2]=thinkingCard('NEW_TAIL');
  const replacedTail=cache.prepare(children,80,o);
- assert.ok(cache.sealed,'replacing an unsealed tail child keeps the seal');
+ assert.ok(cache.cold,'replacing an unsealed tail child keeps the cold prefix');
  assert.match(replacedTail.rows.join('\n'),/NEW_BODY[\s\S]*NEW_TAIL/);
- // Pi invalidates components on ordinary updates; frozen rows are already in scrollback, so the seal stays.
+ // Pi invalidates components on ordinary updates; frozen rows are already in scrollback, so the cold prefix stays.
  cache.invalidate();
- assert.ok(cache.sealed,'invalidate keeps the frozen seal');
+ assert.ok(cache.cold,'invalidate keeps the cold prefix');
  cache.dispose();
 });
-test('styleEpoch keeps the sealed prefix; Ctrl+O keeps it only while its rows come out the same',()=>{
+test('styleEpoch keeps the cold prefix; Ctrl+O keeps it only while its rows come out the same',()=>{
  const user=text=>({render(){return ['',text];}});
  const children=[thinkingCard('FROZEN_0\nFROZEN_1\nFROZEN_2\nFROZEN_3'),user('NATIVE'),thinkingCard('TAIL_0\nTAIL_1\nTAIL_2\nTAIL_3')];
  const o={...options(),confirmPaint:true,nativeBlocks:(c,rows)=>[{id:'n',kind:'native',shape:'native',rows}]};
  const cache=new HostRowsCache();
  const first=cache.prepare(children,80,o);
- const proposal=cache.proposeSeal(first.rows.length,first.blocks.map(b=>({...b,phase:'stable'})));
- assert.ok(proposal);cache.commitSeal(proposal);
+ assert.ok(cache.advanceCold(first.rows.length,first.blocks.map(b=>({...b,phase:'stable'}))));
  o.styleEpoch=1;cache.prepare(children,80,o);
- assert.ok(cache.sealed,'styleEpoch does not unseal frozen history');
+ assert.ok(cache.cold,'styleEpoch does not reset frozen history');
  o.expanded=true;
  const after=cache.prepare(children,80,o);
- assert.equal(cache.sealed,undefined,'Ctrl+O unseals a prefix it draws differently');
+ assert.equal(cache.cold,undefined,'Ctrl+O resets a prefix it draws differently');
  assert.match(after.rows.join('\n'),/FROZEN_3[\s\S]*TAIL_3/);
  const plain=[thinkingCard('ONE'),user('NATIVE'),thinkingCard('TAIL_0\nTAIL_1\nTAIL_2\nTAIL_3')],p={...o,expanded:false},other=new HostRowsCache();
  const shown=other.prepare(plain,80,p);
- const seal=other.proposeSeal(shown.rows.length,shown.blocks.map(b=>({...b,phase:'stable'})));
- assert.ok(seal);other.commitSeal(seal);const block=other.sealed.block;
+ assert.ok(other.advanceCold(shown.rows.length,shown.blocks.map(b=>({...b,phase:'stable'}))));const blocks=other.cold.blocks;
+ assert.deepEqual(blocks.map(b=>b.id),shown.blocks.slice(0,blocks.length).map(b=>b.id));
  p.expanded=true;
  assert.match(other.prepare(plain,80,p).rows.join('\n'),/TAIL_3/);
- assert.equal(other.sealed?.block,block,'Ctrl+O keeps a sealed prefix it draws the same');
+ assert.equal(other.cold?.blocks,blocks,'Ctrl+O keeps the original cold blocks when it draws them the same');
  const resized=cache.prepare(children,40,o);
- assert.equal(cache.sealed,undefined,'width change unseals history');
+ assert.equal(cache.cold,undefined,'width change resets cold history');
  assert.match(resized.rows.join('\n'),/FROZEN_3/);
  cache.dispose();other.dispose();
 });

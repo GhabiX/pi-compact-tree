@@ -1,16 +1,12 @@
-/** Full Thinking readback without rewriting regular-mode scrollback. */
+/** Read-only overlay for saved Thinking blocks in the current session branch. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 export async function showThoughts(ctx: ExtensionContext): Promise<void> {
   if (ctx.mode !== "tui") return;
-  // Read the current branch on demand. No second message store or signature data.
   const thoughts = ctx.sessionManager.getBranch().flatMap((entry) => {
     if (entry.type !== "message" || entry.message.role !== "assistant") return [];
-    const text = entry.message.content
-      .filter((part) => part.type === "thinking")
-      .map((part) => part.thinking)
-      .join("\n\n");
+    const text = entry.message.content.filter((part) => part.type === "thinking").map((part) => part.thinking).join("\n\n");
     return text.trim() ? [stripTerminalSequences(text).replace(/\r\n?/gu, "\n").replace(/\t/gu, "    ")] : [];
   });
   if (!thoughts.length) {
@@ -18,16 +14,11 @@ export async function showThoughts(ctx: ExtensionContext): Promise<void> {
     return;
   }
   await ctx.ui.custom<void>((tui, theme, _keys, done) => {
-    let index = thoughts.length - 1;
-    let offset = 0;
-    let page = 1;
-    let cachedIndex = -1;
-    let cachedWidth = -1;
+    let index = thoughts.length - 1, offset = 0, page = 1, cachedIndex = -1, cachedWidth = -1;
     let lines: string[] = [];
     return {
       render(width) {
-        const columns = Math.max(1, width);
-        const height = Math.max(1, tui.terminal.rows);
+        const columns = Math.max(1, width), height = Math.max(1, tui.terminal.rows);
         page = Math.max(1, height - 2);
         if (index !== cachedIndex || columns !== cachedWidth) {
           lines = wrapTextWithAnsi(thoughts[index], columns);
@@ -39,10 +30,12 @@ export async function showThoughts(ctx: ExtensionContext): Promise<void> {
         if (height < 3) return body.slice(0, height);
         const title = `Thinking ${index + 1}/${thoughts.length} · ${offset + 1}–${Math.min(lines.length, offset + page)}/${lines.length}`;
         const hint = "↑↓ / PgUp PgDn scroll · ←→ thought · Esc close";
-        return [theme.fg("accent", truncateToWidth(title, columns, "")),
+        return [
+          theme.fg("accent", truncateToWidth(title, columns, "")),
           ...body.map((line) => theme.fg("text", line)),
           ...Array<string>(page - body.length).fill(""),
-          theme.fg("dim", truncateToWidth(hint, columns, ""))];
+          theme.fg("dim", truncateToWidth(hint, columns, "")),
+        ];
       },
       handleInput(data) {
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) { done(); return; }

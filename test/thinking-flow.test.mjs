@@ -186,13 +186,13 @@ test('waiting for a receipt unseals history on a height-only change and resumes 
  const h=await harness(t,{history:30,height:40}),text=Array.from({length:30},(_,i)=>`HEIGHT_${i}`).join('\n');await h.draw();await h.start(text);await h.step();
  const state=h.f.Container.prototype[Symbol.for('pi-compact-ui2tree/container-render-v1')];let calls=0;
  const caches=[...state.caches].map(ref=>ref.deref()).filter(Boolean);
- assert.ok(caches.some(cache=>cache.sealed),'the test starts with a genuinely sealed prefix');
+ assert.ok(caches.some(cache=>cache.cold),'the test starts with a genuinely cold prefix');
  const cache=caches.find(cache=>[...cache.gate.flows.values()].some(flow=>flow.text===text)),[id]=[...cache.gate.flows].find(([,flow])=>flow.text===text);
  // Pi draws on its own cadence: advance until a granted line still waits for its receipt.
  for(let i=0;i<40&&cache.gate.flows.get(id).drawn===cache.gate.flows.get(id).shown;i++)await h.f.tick(25);
  const flow=cache.gate.flows.get(id),granted=flow.shown;
  assert.notEqual(flow.drawn,granted,'the resize occurs while an actual receipt is pending');
- for(const current of caches){const original=current.unseal.bind(current);current.unseal=()=>{if(current.sealed)calls++;const result=original();assert.equal(current.sealed,undefined);return result;};}
+ for(const current of caches){const original=current.resetCold.bind(current);current.resetCold=()=>{if(current.cold)calls++;const result=original();assert.equal(current.cold,undefined);return result;};}
  await h.f.resize({rows:24});await h.draw();assert.ok(calls>0);assert.equal(cache.gate.flowText(id),granted,'unseal keeps the granted source version');await h.finish(text);await h.drain(800);assert.ok(h.receipts.some(p=>!p.settled&&p.text===text));
 });
 test('overlay with theme, Ctrl+O and width changes keeps receipts pending until dismissal',async t=>{

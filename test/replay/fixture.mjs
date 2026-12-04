@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { piRoot, pluginRoot } from '../pi-host.mjs';
 
 /** Real InteractiveMode constructor/init; only external session/runtime effects are fixtures. */
-export async function createFixture({width=80, height=24, tty=false, history=0, restored=[], pluginInitially=true, installExtension, settings={}}={}) {
+export async function createFixture({width=80, height=24, tty=false, history=0, restored=[], pluginInitially=true, installExtension, tuiMode='regular', settings={}}={}) {
   process.env.PI_OFFLINE = '1';
   const installed = p => import(pathToFileURL(join(piRoot, 'dist', p)).href);
   const {InteractiveMode} = await installed('modes/interactive/interactive-mode.js');
@@ -64,7 +64,7 @@ export async function createFixture({width=80, height=24, tty=false, history=0, 
     resourceLoader:{getThemes:()=>({themes:[],diagnostics:[]}),getSkills:()=>({skills:[],diagnostics:[]}),
       getPrompts:()=>({prompts:[],diagnostics:[]}),
       // As in Pi, the startup listing names this plugin.
-      getExtensions:()=>({extensions:[{path:join(pluginRoot,'extensions','compact-ui2tree.ts')}],errors:[]}),
+      getExtensions:()=>({extensions:[{path:join(pluginRoot,'extensions','compact-ui2tree.ts'),sourceInfo:{origin:'local'}}],errors:[]}),
       getSystemPromptSource:()=>undefined,getAppendSystemPromptSources:empty,getAgentsFiles:()=>({agentsFiles:[]})},
     getContextUsage:()=>({tokens:123,contextWindow:200000,percent:0.0615}),getAvailableThinkingLevels:()=>['off','medium'],
     getSteeringMessages:empty,getFollowUpMessages:empty,getToolDefinition:()=>undefined,
@@ -76,11 +76,18 @@ export async function createFixture({width=80, height=24, tty=false, history=0, 
     prompt(){throw new Error('tool/model execution forbidden by fixture');},
   };
   const runtime={session,setBeforeSessionInvalidate(callback){this.before=callback;},setRebindSession(callback){this.rebind=callback;}};
-  const mode=new InteractiveMode(runtime,{terminal,tuiMode:'regular',initialThemeSetting:'dark'});
+  const mode=new InteractiveMode(runtime,{terminal,tuiMode,initialThemeSetting:'dark'});
   mode.renderer.logDirectory=undefined;
   // Every draw, whoever asked for it, as Pi's renderer performs it.
-  const renderListeners=new Set(), doRender=mode.renderer.doRender.bind(mode.renderer);
-  mode.renderer.doRender=()=>{const start=process.hrtime.bigint();doRender();const ms=Number(process.hrtime.bigint()-start)/1e6;for(const listener of renderListeners)listener(ms);};
+  const renderListeners=new Set();
+  const instrumentRenderer=renderer=>{
+    renderer.logDirectory=undefined;
+    const doRender=renderer.doRender.bind(renderer);
+    renderer.doRender=()=>{const start=process.hrtime.bigint();doRender();const ms=Number(process.hrtime.bigint()-start)/1e6;for(const listener of renderListeners)listener(ms);};
+  };
+  instrumentRenderer(mode.renderer);
+  const origSwitch=mode.switchTuiMode?.bind(mode);
+  if(origSwitch)mode.switchTuiMode=(...args)=>{const prev=mode.renderer;const ok=origSwitch(...args);if(ok&&mode.renderer!==prev)instrumentRenderer(mode.renderer);return ok;};
   try { await mode.init(); } catch(error) { close(); throw error; }
   assert.equal(mode.isInitialized,true);
   // A throttle left on the real clock would draw on wall time, not on this one.
@@ -133,11 +140,17 @@ export async function createFixture({width=80, height=24, tty=false, history=0, 
   async function activate(){pluginEnabled=true;await mode.rebindCurrentSession();}
   async function replaceExtension(install){handlers.clear();commands.clear();install({on(name,callback){handlers.set(name,callback);},registerCommand(name,command){commands.set(name,command);}});pluginEnabled=true;await handlers.get('session_start')({},context);}
   function close(){
-    if(pluginEnabled)handlers.get('session_shutdown')?.({},context);
-    mode.customFooter?.dispose?.();mode.stop();mode.themeController.dispose();theme.stopThemeWatcher();
-    const remaining=intervals.size;
-    globalThis.setInterval=originalInterval;globalThis.clearInterval=originalClear;globalThis.fetch=originalFetch;performance.now=originalNow;Date.now=originalDateNow;
-    globalThis.setTimeout=originalTimeout;globalThis.clearTimeout=originalClearTimeout;
+    let remaining = 0;
+    try {
+      renderListeners.clear();
+      if(pluginEnabled && context)handlers.get('session_shutdown')?.({},context);
+      mode.transcriptScrollView?.hideTransientScrollbar?.();
+      mode.customFooter?.dispose?.();mode.stop();mode.themeController.dispose();theme.stopThemeWatcher();
+      remaining=intervals.size;
+    } finally {
+      globalThis.setInterval=originalInterval;globalThis.clearInterval=originalClear;globalThis.fetch=originalFetch;performance.now=originalNow;Date.now=originalDateNow;
+      globalThis.setTimeout=originalTimeout;globalThis.clearTimeout=originalClearTimeout;
+    }
     return {remainingTimers:remaining};
   }
   return {mode,session,sessionManager,get context(){return context;},terminal,handlers,commands,writes,intervals,Container,Text,stripTerminalSequences,CURSOR_MARKER,

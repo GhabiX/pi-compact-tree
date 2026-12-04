@@ -264,6 +264,7 @@ test("native working loader stops at agent_end and stays absent during a retry g
     defaultEditor: editor,
     editor,
     pendingTools: new Map(),
+    pendingBashComponents: [],
     statusContainer: new Container(),
     workingVisible: true,
     defaultWorkingMessage: "Working",

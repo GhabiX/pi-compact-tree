@@ -20,13 +20,16 @@ export default function receiptTiming(pi: any) {
       if (!tag || records[tag].stableAt) return;
       const state = (Container.prototype as any)[Symbol.for('pi-compact-ui2tree/container-render-v1')];
       const frames = [...(state?.roots ?? [])].map((ref: any) => ref.deref()).filter(Boolean);
-      const frame = frames.find((frame: any) => frame.host && frame.container.deref()?.captureRenderState);
+      const frame = frames.find((frame: any) => frame.host && frame.container.deref());
       if (!frame) return;
-      const root = frame.container.deref(), host = root.captureRenderState();
-      const done = host.previousLines.some((row: string) => stripTerminalSequences(row).trim() === `DONE ${tag}`);
+      const root = frame.container.deref();
+      const lines: readonly string[] = typeof root.captureRenderState === 'function'
+        ? root.captureRenderState().previousLines
+        : frame.coordinator.readBlocks().flatMap((b: any) => b.rows);
+      const done = lines.some((row: string) => stripTerminalSequences(row).trim() === `DONE ${tag}`);
       if (!done) return;
       if (!records[tag].doneAt) { records[tag].doneAt = Date.now(); save(); }
-      const pending = agentRunning || root.hasOverlay() || frame.coordinator.hasPending || [...state.caches].some((ref: any) => {
+      const pending = agentRunning || root.hasOverlay?.() || frame.coordinator.hasPending || [...state.caches].some((ref: any) => {
         const cache = ref.deref();
         // ticking: an item is still playing, moving or resting before the next may enter.
         return cache?.ticking || cache?.blocks?.some((block: any) => block.playback || block.paint?.length);
