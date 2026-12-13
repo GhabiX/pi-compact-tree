@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { register } from "node:module";
+import { registerHooks } from "node:module";
+import { resolve } from "./resolve-pi.mjs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,4 +16,5 @@ if (!process.env.PI_CODING_AGENT_DIR) {
   process.env.PI_CODING_AGENT_DIR = join(tempMinute, `pi-agent-${run}`);
   mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
 }
-register("./resolve-pi.mjs", import.meta.url);
+// Keep resolution and replay source substitution on the same hook chain on Node 22.
+registerHooks({ resolve });

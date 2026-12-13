@@ -649,3 +649,51 @@ test("stationary cold span skips cold blocks in paint runs, grows incrementally 
   assert.deepEqual(updated.rows.slice(2, 4), ["C1A", "C1B"], "replacing a cold block invalidates the span cleanly");
 });
 
+
+test("host rows are keyed by publication and padding, including gaps within history", () => {
+  const c = new FrameCoordinator();
+  const cold = (id, row) => ({ ...native(id, [row]), cold: true });
+  const blocks = [native("banner", ["H"]), cold("a", "A"), cold("b", "B"), native("tail", ["T"])];
+  c.register({ blocks });
+  c.publish();
+  const first = c.readRows();
+  assert.deepEqual(first, ["H", "A", "B", "T"]);
+  assert.equal(c.readRows(), first);
+  c.render().rows[0] = "debug copy";
+  assert.equal(c.readRows()[0], "H");
+  for (let at = 0; at <= blocks.length; at++) {
+    const rows = c.readRows(at, 2);
+    assert.deepEqual(rows, [...first.slice(0, at), "", "", ...first.slice(at)]);
+    assert.equal(c.readRows(at, 2), rows);
+  }
+  const extended = [...blocks.slice(0, 3), cold("c", "C"), blocks[3]];
+  c.stage({ blocks: extended }); c.commit();
+  assert.deepEqual(c.readRows(), ["H", "A", "B", "C", "T"]);
+  extended[2] = cold("b", "changed");
+  c.stage({ blocks: extended }); c.commit();
+  assert.deepEqual(c.readRows(), ["H", "A", "changed", "C", "T"]);
+  assert.deepEqual(first, ["H", "A", "B", "T"], "old layouts remain unchanged");
+  c.onGeometryChange(); c.publish();
+  assert.deepEqual(c.readRows(), []);
+  c.stage({ blocks: [native("banner", ["resized"])] }); c.commit();
+  assert.deepEqual(c.readRows(), ["resized"]);
+});
+
+test("new entries wait for retained and rebased motions, then share a bar in source order", () => {
+  const c = new FrameCoordinator();
+  c.register({ blocks: [tree("old", 1)] });
+  c.publish();
+  c.stage({ blocks: [tree("old", 5)] }, 25);
+  c.publish();
+  c.advanceTo(300);
+  c.stage({ blocks: [tree("first", 8), tree("old", 5, "updated"), tree("last", 24)] }, 305);
+  const [first, existing, last] = c.publish()[0].blocks;
+  assert.equal(existing.startedAt, 450);
+  assert.equal(existing.deadlineAt, 900);
+  assert.equal(first.startedAt, existing.deadlineAt);
+  assert.equal(first.deadlineAt, 1500);
+  assert.equal(last.startedAt, first.deadlineAt);
+  assert.equal(last.deadlineAt, existing.deadlineAt + 2400);
+  assert.equal(c.commit()[0].blocks.length, 3);
+  assert.equal(c.publishedHeight, 37);
+});

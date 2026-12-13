@@ -45,7 +45,7 @@ Entries enter one at a time in source order. Once a playing entry finishes, the 
 
 In regular mode, rows above the viewport keep their drawn bytes during ordinary playback; folding across that boundary is deferred. Explicit Ctrl+O conflicts, geometry resets, or chat rebuilds can trigger a native full redraw. Fullscreen history stays addressable and can be reprojected after theme or content changes. If you scroll away from live output, offscreen prefixes may advance in the document buffer, but do not count as drawn until you return to the playback frontier and the screen matches. Overlays acknowledge neither drawing nor offscreen progress.
 
-Settled prefixes reuse slices of their original blocks without merging or renaming them. They retain their component entries and subtree mutation hooks; invalidated addressable history is projected again. When cold block references hold, the coordinator reuses stationary cold spans to skip cold-history map construction, reconciliation, object reallocation, and paint-receipt scans, while still verifying block references and copying rows for Pi's layout and diff. See [the v2 design and invariants](doc/DESIGN_V2.md).
+Settled history keeps its original blocks, components and change listeners. A new message interrupts playback at the live end of the conversation. Pi can reuse the same rows for repeated reads of a frame with unchanged spacing. Changes to theme or content still invalidate fullscreen history. See [the v2 design and invariants](doc/DESIGN_V2.md).
 
 The input panel reuses Pi's own editor object, so paste markers, undo, history, completion, and shortcuts keep working. Pressing Esc or submitting a message preserves Pi's native interrupt and steer behavior while immediately skipping any unplayed display backlog from the previous answer.
 
@@ -55,6 +55,13 @@ The input panel reuses Pi's own editor object, so paste markers, undo, history, 
 - Mouse routing and scrolling remain Pi's responsibility. Automated scroll tests do not establish manual mouse/selection behavior across terminals; screen text changed by search or selection cannot acknowledge playback.
 - Very small terminals leave less room for chat, input, and widgets; not all can remain visible at once.
 - Real-terminal coverage remains limited for Termux, mouse use, images, and very large dynamic overlays.
+
+## Changes in 0.2.3
+
+- In Pi's standard layout, the header, resources and chat each track their own descendants. Appending a message no longer makes the parent walk the entire conversation again. Custom layouts keep the general projection path.
+- Reuse rows for settled history and repeated reads of a frame. Regular mode checks the completed screen on demand, avoiding redundant copies. Folding rules, animation timing and scrolling behavior stay the same.
+- Schedule large groups of animations in one pass over existing motions, without exceeding the JavaScript argument limit.
+- Use one Node module resolution hook for tests and replay to fix loading on Node 22.
 
 ## 0.2.2 fixes
 
@@ -69,7 +76,7 @@ The input panel reuses Pi's own editor object, so paste markers, undo, history, 
 
 ## Compatibility
 
-Tested with Pi 1.3.0, 1.4.0, 1.5.1, and 1.8.0 on Node >= 22.19. Because the extension adapts to Pi's internal component structure and both terminal renderers, a new Pi version may require an updated version of this package. Pi's packages are `"*"` peer dependencies.
+This revision was tested in both terminal modes with Pi 1.8.0 and 1.10.0 on Node 22.22.0. Earlier revisions were tested with Pi 1.3.0, 1.4.0 and 1.5.1. The extension depends on Pi's internal components and renderers. Rerun the scene tests when upgrading Pi. Requires Node >= 22.19.
 
 ## Development
 
