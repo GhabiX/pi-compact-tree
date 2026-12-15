@@ -11,7 +11,7 @@ const saved = parts => ({ role: 'assistant', content: parts.map(thinking => ({ t
 for (const width of [40, 80]) test(`/thoughts pages all saved blocks over frozen history and preserves the editor at ${width} columns`, async t => {
   const f = await createFixture({ width }), root = f.mode.renderer, strip = f.stripTerminalSequences;
   t.after(() => { if (root.hasOverlay()) root.hideOverlay(); assert.equal(f.close().remainingTimers, 0); });
-  assert.deepEqual([...f.commands.keys()], ['thoughts'], 'Pi /thinking is not replaced');
+  assert.deepEqual([...f.commands.keys()], ['thoughts', 'tasks'], 'Pi /thinking is not replaced');
   const blocks = [0, 1].map(block => Array.from({ length: 24 }, (_, i) => `ROW_${block * 24 + i} 中文 source words END_${block * 24 + i}`).join('\n'));
   f.sessionManager.appendMessage(saved(['EARLY_THOUGHT retained.'])); f.sessionManager.appendMessage(saved(blocks));
   const user = { role: 'user', content: [{ type: 'text', text: Array.from({ length: 40 }, (_, i) => `LATER_USER_${i}`).join('\n') }], timestamp: 2 };

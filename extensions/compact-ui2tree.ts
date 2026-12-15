@@ -7,6 +7,8 @@ import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, CURSOR_MARKER, MouseRegion, Spacer, Text, stripTerminalSequences, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { showThoughts } from "./thoughts.ts";
 import { type FooterSnapshot, renderFooter } from "./footer.ts";
+import { ResponseRate } from "./throughput.ts";
+import { TaskPanel } from "./task-panel.ts";
 import { type InputStyle, installInputStyle, inputStatusRows } from "./editor.ts";
 import { BODY_ROWS, type TreeTheme, isSpawnTool, stripAnsi } from "./format.ts";
 import {
@@ -128,7 +130,7 @@ type PatchedContainerPrototype = typeof Container.prototype & Record<symbol, Pat
 type HostBoundary = {
   mode: "regular" | "fullscreen"; rawRoot?: Container; viewportTop: number; rows: number;
   host: boolean; hasFrame: boolean; previousLines?: readonly string[]; overlay: boolean;
-  bottom?: { document: Container; regions: readonly Container[] };
+  bottom?: { document: Container; regions: readonly Container[]; panel?: TaskPanel };
   chatContainer?: Container; heightReflow?: boolean;
 };
 
@@ -169,12 +171,13 @@ function isLiveTool(component: object, toolCallId: string): boolean {
   return entry.owner.deref() === component;
 }
 
-const snapshotFooter = (ctx: ExtensionContext): FooterSnapshot => ({
+const snapshotFooter = (ctx: ExtensionContext, rate: ResponseRate): FooterSnapshot => ({
   cwd: ctx.sessionManager.getCwd(),
   home: process.env.HOME || process.env.USERPROFILE,
   model: ctx.model ? { id: ctx.model.id, reasoning: ctx.model.reasoning } : undefined,
   thinkingLevel: ctx.thinkingLevel,
   context: ctx.getContextUsage(),
+  rate: rate.read() ?? null,
 });
 
 function interruptPlayback(state: PatchState): void {
@@ -196,7 +199,7 @@ function screenState(root: any) {
   return root.captureRenderState();
 }
 
-function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean): () => void {
+function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean, rate: ResponseRate, panel?: TaskPanel): () => void {
   let dispose: (() => void) | undefined;
   ctx.ui.setFooter((tui) => {
     dispose?.();
@@ -262,7 +265,7 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
       const captured = screenState(raw);
       const top = captured?.previousViewportTop ?? raw.previousViewportTop;
       let viewportTop = typeof top === "number" && Number.isFinite(top) ? Math.max(0, top) : 0;
-      const bottom = captured && hasRegions ? { document: children[0] as Container, regions: children.slice(1) as Container[] } : undefined;
+      const bottom = captured && hasRegions ? { document: children[0] as Container, regions: children.slice(1) as Container[], panel } : undefined;
       const lastDoc = bottom?.document.children.at(-1);
       const widthChanged = Boolean(captured?.previousWidth && captured.previousWidth !== raw.terminal?.columns);
       const heightChanged = Boolean(captured?.previousHeight && captured.previousHeight !== rows);
@@ -284,12 +287,14 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
     attachMotionScheduler(requestRender);
     let inputActive = true;
     let restoreInputObservation: (() => void) | undefined;
-    const disposeInput = ctx.ui.onTerminalInput((): undefined => {
+    const disposeInput = ctx.ui.onTerminalInput((data) => {
       restoreInputObservation?.();
       bindHost();
       const root = (paintRoot ?? unwrapTui(tui as object)) as any;
       const editor = input?.component as any;
       if (!root || root.hasOverlay?.() || !editor || editor.constructor.name !== "CustomEditor" || root.getFocusedComponent?.() !== editor) return;
+      if (panel?.visible && !editor.isInPaste && !editor.isShowingAutocomplete?.() && !(editor.historyIndex >= 0) &&
+          editor.getText() === "" && panel.handleInput(data)) return { consume: true };
       const restores: Array<() => void> = [];
       const observe = (key: "onEscape" | "onSubmit", after: (args: unknown[], result: unknown, before: number) => void) => {
         const original = editor[key];
@@ -317,7 +322,7 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
     });
 
     const footer = {
-      render(width: number) { bindHost(); return renderFooter(snapshotFooter(ctx), width, ctx.ui.theme); },
+      render(width: number) { bindHost(); return renderFooter(snapshotFooter(ctx, rate), width, ctx.ui.theme); },
       invalidate() { bindHost(); },
       dispose() {
         if (readHostAnchor === read) readHostAnchor = undefined;
@@ -708,7 +713,9 @@ function prepareBottom(
     ? Math.max(playback.paintReserve ?? playback.rows.length, findBlockFromEnd(held, playback.id)?.rows.length ?? 0)
     : activePlaybackHeight;
   const reserve = Math.min(Math.max(playbackHeight, heldHeight), Math.max(0, height - (statusRows ? 3 : 2)));
-  const slices = fitBottom(nativeRows, height - reserve, CURSOR_MARKER, statusRows);
+  const selected = boundary.panel?.selectedLine;
+  const slices = fitBottom(nativeRows, height - reserve, CURSOR_MARKER, statusRows,
+    selected ? nativeRows[4].indexOf(selected) : -1);
   let admitted = documentBlocks;
   if (confirmPaint && playback) {
     const front = documentBlocks.lastIndexOf(playback);
@@ -1142,11 +1149,26 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
     description: "Read saved Thinking in the current session branch",
     handler: async (_args, ctx) => showThoughts(ctx),
   });
+  const rate = new ResponseRate();
+  let panel: TaskPanel | undefined;
+  // Check only on use, when Pi has bound extension actions. pi-subagents
+  // already owns the roster, Down and its async controls.
+  const hasFleet = () => pi.getCommands?.().some(c => c.source === "extension" && c.name === "subagents-fleet");
+  pi.registerCommand("tasks", {
+    description: "Inspect the current or most recent group of subagents",
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui") return;
+      if (hasFleet()) ctx.ui.notify("Use /subagents-fleet to inspect this session's agents.", "info");
+      else panel?.open();
+    },
+  });
   let disposeFooter: (() => void) | undefined;
   let workingTimer: ReturnType<typeof setInterval> | undefined;
+  let refreshWorking: (() => void) | undefined;
   const stopWorking = (ctx: ExtensionContext): void => {
     if (workingTimer !== undefined) clearInterval(workingTimer);
     workingTimer = undefined;
+    refreshWorking = undefined;
     ctx.ui.setWorkingMessage();
     ctx.ui.setWorkingIndicator();
   };
@@ -1154,6 +1176,9 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
   const patchState = patchContainer();
   const clearSessionState = (): void => {
     resetLiveClaims();
+    rate.reset();
+    panel?.dispose();
+    panel = undefined;
     disposeFooter?.();
     disposeFooter = undefined;
     stopMotion();
@@ -1181,16 +1206,40 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
       pendingTools.clear();
     }
   };
-  pi.on("message_start", (event) => trackMessage("message_start", event.message));
-  pi.on("message_update", (event) => trackMessage("message_update", event.message));
-  pi.on("message_end", (event) => trackMessage("message_end", event.message));
+  pi.on("message_start", (event) => {
+    trackMessage("message_start", event.message);
+    if (patchState.active && event.message.role === "assistant") rate.start(event.message);
+  });
+  pi.on("message_update", (event) => {
+    trackMessage("message_update", event.message);
+    if (patchState.active && event.message.role === "assistant") rate.update(event.message, event.assistantMessageEvent);
+  });
+  pi.on("message_end", (event) => {
+    trackMessage("message_end", event.message);
+    if (patchState.active && event.message.role === "assistant") rate.end(event.message);
+  });
+  pi.on("model_select", () => rate.reset());
   pi.on("tool_execution_start", (event) => {
+    if (panel && event.toolName === "subagent" && !hasFleet()) panel.start(event.toolCallId, event.args);
     const prev = liveToolCalls.get(event.toolCallId);
     liveToolCalls.set(event.toolCallId, { ended: true, owner: prev?.owner });
     pendingTools.delete(event.toolCallId);
   });
+  pi.on("tool_execution_update", (event) => {
+    if (event.toolName === "subagent") panel?.tasks.update(event.toolCallId, event.partialResult?.details, performance.now());
+  });
+  pi.on("tool_execution_end", (event) => {
+    if (event.toolName !== "subagent" || !panel) return;
+    const now = performance.now();
+    panel.tasks.update(event.toolCallId, event.result?.details, now);
+    panel.tasks.finish(event.toolCallId, event.isError, now);
+  });
   pi.on("session_compact", resetLiveClaims);
-  pi.on("session_tree", resetLiveClaims);
+  pi.on("session_tree", () => {
+    resetLiveClaims();
+    rate.reset();
+    panel?.reset();
+  });
   pi.on("session_start", (event, ctx) => {
     clearSessionState();
     patchState.styleEpoch += 1;
@@ -1199,22 +1248,26 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
     readToolsExpanded = typeof ctx.ui.getToolsExpanded === "function" ? () => ctx.ui.getToolsExpanded() : undefined;
     readTheme = () => ctx.ui.theme;
     stopWorking(ctx);
-    disposeFooter = installFooter(ctx, patchState, SESSION_REPLACEMENTS.has(event.reason));
+    panel = new TaskPanel(ctx, () => refreshWorking?.());
+    disposeFooter = installFooter(ctx, patchState, SESSION_REPLACEMENTS.has(event.reason), rate, panel);
   });
   pi.on("agent_start", (_event, ctx) => {
     agentSettled = false;
     if (ctx.mode !== "tui" || workingTimer !== undefined) return;
     const startedAt = Date.now();
     ctx.ui.setWorkingIndicator({ frames: workingIndicatorFrames(ctx.ui.theme), intervalMs: WORKING_INDICATOR_INTERVAL_MS });
-    const refresh = () => {
+    refreshWorking = () => {
       const word = spineSuccess(ctx.ui.theme.bold("Resonating"));
-      ctx.ui.setWorkingMessage(word + fg256("dim", ` (${elapsedCompact(Date.now() - startedAt)} • esc to interrupt)`));
+      const hint = panel?.browsing ? "" : " • esc to interrupt";
+      ctx.ui.setWorkingMessage(word + fg256("dim", ` (${elapsedCompact(Date.now() - startedAt)}${hint})`));
     };
-    refresh();
-    workingTimer = setInterval(refresh, 1_000);
+    refreshWorking();
+    workingTimer = setInterval(refreshWorking, 1_000);
   });
   pi.on("agent_settled", (_event, ctx) => {
     agentSettled = true;
+    rate.settle();
+    panel?.tasks.settle(performance.now());
     if (ctx.mode === "tui") stopWorking(ctx);
   });
   pi.on("session_shutdown", (_event, ctx) => {

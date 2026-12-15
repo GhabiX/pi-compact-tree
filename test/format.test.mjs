@@ -18,6 +18,20 @@ test('run summaries count verbs and nouns in first-appearance order and combine 
     'Read 2 files, ran 2 shell commands, listed 2 directories, searched the web for 2 queries, called Custom Tool 1 time');
   assert.equal(runSummary([card('grep'), card('find'), card('codemode')]), 'Searched for 1 pattern, searched for 1 file pattern, ran 1 script');
 });
+test('subagent summaries count tasks and leave management actions distinct', () => {
+  const single = { agent: 'scout', task: 'Check notes' };
+  const parallel = { tasks: [single, single, single] };
+  const chain = { chain: [single, single] };
+  const manage = { action: 'status' };
+  assert.equal(runSummary([single, parallel, chain, manage].map(args => card('subagent', args))),
+    'Delegated 6 tasks, called Subagent 1 time');
+  assert.equal(toolPreview('subagent', single), 'scout · Check notes');
+  assert.equal(toolPreview('subagent', { agent: 'scout', task: '\x1b[2JCheck\nnotes\x07' }), 'scout · Check notes');
+  assert.equal(toolPreview('subagent', parallel), '3 parallel tasks');
+  assert.equal(toolPreview('subagent', chain), '2 sequential steps');
+  assert.equal(toolPreview('subagent', manage), 'action="status"');
+  assert.match(renderTool(card('subagent', single), opts({ expanded: true })).join('\n'), /"task": "Check notes"/);
+});
 test('a folded run is one summary plus each failed call, including codemode inner failures', () => {
   const cards = [card('read', { path: 'good' }), card('bash', { command: 'bad' }, 'errored', 'Error: failed'),
     { ...card('codemode'), calls: [{ name: 'read', args: '{"path":"missing"}', status: 'error', error: 'ENOENT' }] }];

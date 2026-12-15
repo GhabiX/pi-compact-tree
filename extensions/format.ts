@@ -96,8 +96,25 @@ function argumentPreview(args: Record<string, unknown>, columns: number): string
   return truncateToWidth(entries(args, 0, "=", " "), columns, "…");
 }
 
+function delegatedTasks(args: Record<string, unknown>): number {
+  if (args.action) return 0;
+  if (Array.isArray(args.tasks) && args.tasks.length) return args.tasks.length;
+  if (Array.isArray(args.chain) && args.chain.length) return args.chain.length;
+  return args.agent && args.task ? 1 : 0;
+}
+
 export function toolPreview(name: string, args: Record<string, unknown>, columns = 120): string {
   switch (name) {
+    case "subagent": {
+      const count = delegatedTasks(args);
+      if (!count) return argumentPreview(args, columns);
+      if (Array.isArray(args.chain) && args.chain.length) return `${count} sequential ${count === 1 ? "step" : "steps"}`;
+      if (Array.isArray(args.tasks) && args.tasks.length) return `${count} parallel ${count === 1 ? "task" : "tasks"}`;
+      const preview = `${asString(args.agent).slice(0, 80)} · ${asString(args.task).slice(0, 512)}`;
+      const safe = stripTerminalSequences(preview).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ")
+        .replace(/[\ud800-\udfff]/gu, "");
+      return truncateToWidth(collapseWs(safe), Math.max(0, columns), "…");
+    }
     case "bash": return finalizePreview(asString(args.command)) || "(empty command)";
     case "powershell": return finalizePreview(asString(args.command));
     case "read": return finalizePreview(asString(args.path)) || "(no path)";
@@ -394,10 +411,12 @@ const RUN_PHRASES: Record<string, readonly [verb: string, noun: string, plural?:
 export function runSummary(cards: readonly TreeCard[]): string {
   const counts = new Map<string, { phrase: readonly [string, string, string?]; count: number }>();
   for (const card of cards) {
-    const phrase = RUN_PHRASES[card.toolName] ?? [`called ${toolLabel(card.toolName)}`, "time"];
+    const delegated = card.toolName === "subagent" ? delegatedTasks(card.args) : 0;
+    const phrase = delegated ? ["delegated", "task"] as const
+      : RUN_PHRASES[card.toolName] ?? [`called ${toolLabel(card.toolName)}`, "time"];
     const key = phrase.join("|");
     const entry = counts.get(key) ?? { phrase, count: 0 };
-    entry.count++;
+    entry.count += delegated || 1;
     counts.set(key, entry);
   }
   const text = [...counts.values()].map(({ phrase: [verb, noun, pl], count }) =>

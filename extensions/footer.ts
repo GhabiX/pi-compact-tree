@@ -1,8 +1,9 @@
-/** Pure single-line footer projection: model, thinking level, cwd, and remaining context. */
+/** Pure single-line footer projection: model, effort, cwd, throughput and remaining context. */
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { Rate } from "./throughput.ts";
 
 export type FooterSnapshot = {
   cwd: string;
@@ -10,6 +11,7 @@ export type FooterSnapshot = {
   model?: { id?: string; reasoning?: boolean };
   thinkingLevel?: string;
   context?: { percent: number | null };
+  rate?: Rate | null;
 };
 
 type FooterTheme = Pick<Theme, "getFgAnsi" | "fg">;
@@ -46,7 +48,13 @@ export function renderFooter(snapshot: FooterSnapshot, width: number, theme: Foo
   const remaining = typeof percent === "number" && Number.isFinite(percent)
     ? Math.round(100 - Math.max(0, Math.min(100, percent))) : undefined;
   const context = remaining === undefined ? "" : `${remaining}% ${safeWidth >= 60 ? "context left" : "left"}`;
-  const right = context && available >= visibleWidth(context) + 2 + Math.min(8, visibleWidth(identity)) ? context : "";
+  const budget = available - 2 - Math.min(8, visibleWidth(identity));
+  const rate = snapshot.rate;
+  const speed = rate && Number.isFinite(rate.tokensPerSecond) && rate.tokensPerSecond > 0
+    ? `${rate.estimated ? "≈" : ""}${rate.tokensPerSecond.toFixed(1)} tps`
+    : rate === undefined ? "" : "— tps";
+  const right = [speed && context && `${speed} · ${context}`, context, speed]
+    .find((label) => label && visibleWidth(label) <= budget) ?? "";
   const leftBudget = available - (right ? visibleWidth(right) + 2 : 0);
   const compactModel = truncateToWidth(identity, leftBudget, "…");
   let left = accent(theme, "syntaxType", compactModel);

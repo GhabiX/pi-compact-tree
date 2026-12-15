@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { piRoot, pluginRoot } from "./pi-host.mjs";
 import { formatCwd, renderFooter } from "../extensions/footer.ts";
+import { ResponseRate } from "../extensions/throughput.ts";
 
 const { loadThemeFromPath, Theme } = await import(pathToFileURL(join(piRoot, "dist/modes/interactive/theme/theme.js")));
 const palettes = [];
@@ -16,6 +17,66 @@ const regular = {
   thinkingLevel: "xhigh", context: { percent: 28 },
 };
 const plain = (snapshot, width, theme = palettes[0].theme) => stripTerminalSequences(renderFooter(snapshot, width, theme)[0]);
+
+test("throughput uses provider output per request, never cumulative input, cache or tool time", t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(Date, "now", () => 1_800_000_000_000 + now);
+  const rate = new ResponseRate();
+  const reply = { timestamp: Date.now() - 100, usage: { output: 0, input: 1000, cacheRead: 98765 } };
+  rate.start(reply);
+  for (const type of ["text_delta", "thinking_delta", "toolcall_delta"]) {
+    rate.update(reply, { type, delta: "abcd" });
+  }
+  rate.update(reply, { type: "text_end", content: "abcd" });
+  assert.equal(rate.read(), undefined, "no startup spike");
+  now = 1000;
+  assert.deepEqual(rate.read(), { tokensPerSecond: 3, estimated: true });
+  rate.update({ usage: { output: 17 } }, { type: "text_delta", delta: "abc" });
+  now = 1100;
+  assert.equal(rate.read().tokensPerSecond, 3, "throttled");
+  now = 2000;
+  assert.equal(rate.read().tokensPerSecond, 8.5);
+  rate.end({ ...reply, usage: { ...reply.usage, output: 100 }, durationMs: 2500 });
+  now += 60_000;
+  rate.settle();
+  assert.deepEqual(rate.read(), { tokensPerSecond: 40, estimated: false });
+  rate.start({ timestamp: Date.now() });
+  assert.equal(rate.read(), undefined);
+  now += 500;
+  rate.end({ usage: { output: 60 } });
+  assert.deepEqual(rate.read(), { tokensPerSecond: 120, estimated: false }, "older hosts have no durationMs");
+  rate.reset();
+  assert.equal(rate.read(), undefined);
+});
+
+test("missing counters, errors and interrupted streams never display bogus throughput", () => {
+  const rate = new ResponseRate();
+  for (const message of [{ usage: {} }, { durationMs: 0 }, { durationMs: NaN }, { stopReason: "error" },
+    { stopReason: "aborted" }, { usage: { output: Infinity } }]) {
+    rate.end({ usage: { output: 24 }, durationMs: 500, ...message });
+    assert.equal(rate.read(), undefined);
+  }
+  rate.start({ timestamp: Date.now() - 1000 });
+  rate.update({ usage: { output: 9 } }, { type: "text_delta", delta: "你好" });
+  assert.ok(rate.read().estimated);
+  rate.settle();
+  assert.equal(rate.read(), undefined);
+});
+
+test("tps follows the directory, remaining context stays right aligned and narrow layouts drop whole labels", () => {
+  const live = { ...regular, rate: { tokensPerSecond: 63.25, estimated: true } };
+  assert.match(plain(live, 80), /high · ~\/project +≈63\.3 tps · 72% context left $/u);
+  assert.match(plain({ ...regular, rate: null }, 80), /— tps · 72% context left $/u);
+  assert.match(plain({ ...live, context: undefined }, 80), /≈63\.3 tps $/u);
+  assert.match(plain({ ...regular, rate: { tokensPerSecond: 12.04 } }, 40), /12\.0 tps · 72% left $/u);
+  for (const { theme } of palettes) for (let width = 1; width <= 140; width++) {
+    const line = plain(live, width, theme);
+    assert.ok(visibleWidth(line) <= width);
+    if (line.includes("≈")) assert.match(line, /≈63\.3 tps · 72% (context )?left $/u);
+    if (width < 29) assert.doesNotMatch(line, /tps/u);
+  }
+});
 
 test("model then reasoning and directory, with exact remaining context at both widths", () => {
   for (const { theme } of palettes) for (const width of [40, 80]) {

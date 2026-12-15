@@ -1,7 +1,7 @@
 /** Pi's six native bottom regions in regular mode: pending, status, above, editor, below, footer. */
 export type BottomSlice = { rows: readonly string[]; start: number; sourceHeight: number; prefix?: number };
 
-export function fitBottom(regions: readonly (readonly string[])[], height: number, cursorMarker: string, editorStatusRows = 0): BottomSlice[] {
+export function fitBottom(regions: readonly (readonly string[])[], height: number, cursorMarker: string, editorStatusRows = 0, selectedTask = -1): BottomSlice[] {
   const budgets = regions.map((rows) => rows.length);
   if (budgets.reduce((sum, count) => sum + count, 0) > height) {
     budgets.fill(0);
@@ -14,13 +14,20 @@ export function fitBottom(regions: readonly (readonly string[])[], height: numbe
     remaining -= budgets[0];
     budgets[3] = Math.min(regions[3].length, remaining);
     remaining -= budgets[3];
-    for (const index of [1, 2, 4]) {
+    for (const index of selectedTask >= 0 ? [4, 1, 2] : [1, 2, 4]) {
       budgets[index] = Math.min(regions[index].length, remaining);
       remaining -= budgets[index];
     }
   }
   return regions.map((rows, index) => {
     const count = budgets[index];
+    // A playing entry can temporarily leave less space than the widget
+    // requested. Keep its selection visible and preserve native mouse offsets.
+    if (index === 4 && count > 0 && selectedTask >= count) {
+      const prefix = count > 1 ? 1 : 0;
+      const start = selectedTask + 1 - (count - prefix);
+      return { rows: [...rows.slice(0, prefix), ...rows.slice(start, selectedTask + 1)], start, sourceHeight: rows.length, prefix };
+    }
     const caret = index === 3 ? rows.findIndex((row) => row.includes(cursorMarker)) : -1;
     const prefix = index === 3 && editorStatusRows > 0 && count > 1 && count < rows.length ? 1 : 0;
     if (prefix) {

@@ -192,6 +192,55 @@ class Pi {
 }
 
 const SCENARIOS = {
+  async agents() {
+    const { piRoot } = await import("../pi-host.mjs");
+    const subagent = join(piRoot, "examples/extensions/subagent/index.ts");
+    for (const tuiMode of ["regular", "fullscreen"]) {
+      const name = `agents-${tuiMode}`;
+      // Child Pi processes inherit this directory but do not inherit CLI -e flags.
+      const agent = agentDir(name, [PLUGIN], { tuiMode, extensions: [PROVIDER, subagent] });
+      mkdirSync(join(agent, "agents"));
+      for (const role of ["scout", "reviewer", "worker"]) {
+        writeFileSync(join(agent, `agents/${role}.md`), `---\nname: ${role}\ndescription: scripted reader\ntools: read\n---\n`);
+      }
+      const pi = new Pi(name, agent, project(name));
+      const wait = (what, probe) => pi.until(probe, what, { visible: true });
+      try {
+        await pi.started();
+        await pi.send(`E2E:agents ${name}`);
+        const preview = await wait("parallel child usage", screen => (screen.match(/read notes\/[ab]\.md/g) ?? []).length >= 4);
+        check(preview.includes("6 agent tasks") && preview.includes("↓ to manage"), "missing task summary");
+        check(/\d+\.\d tps · \d+% context left/.test(preview), "main request throughput missing");
+        pi.save("preview");
+        pi.key("Down");
+        const focused = await wait("keyboard focus", screen => screen.includes("Enter details") && screen.includes("queued"));
+        check(!focused.includes("esc to interrupt"), "conflicting Escape hints while browsing tasks");
+        pi.key("Down");
+        await wait("selection", () => tmux("capture-pane", "-p", "-e", "-t", name).split("\n")
+          .some(line => /\x1b\[(?:48;|4[0-7]m)/.test(line) && line.includes("notes/b.md") && line.includes("scout")));
+        writeFileSync(join(RUN, `${name}-selected.ansi`), tmux("capture-pane", "-p", "-e", "-t", name));
+        pi.key("Enter");
+        await wait("details", screen => screen.includes("2/6 scout") && screen.includes("Check the model headers"));
+        pi.save("details");
+        pi.key("Right");
+        await wait("sibling", screen => screen.includes("3/6 reviewer"));
+        pi.key("Escape");
+        await wait("list", screen => screen.includes("Enter details"));
+        pi.key("Escape");
+        await wait("editor", screen => screen.includes("↓ to manage") && !screen.includes("● main") && screen.includes("esc to interrupt"));
+      } finally {
+        writeFileSync(join(agent, "release-agents"), "go");
+      }
+      await wait("main completion", screen => hasLine(screen, `DONE ${name}`) && !screen.includes("agent tasks"));
+      await pi.send("/tasks");
+      await wait("completed children", screen => (screen.match(/✓ \w+ +completed/g) ?? []).length === 6);
+      pi.save("complete");
+      pi.key("Escape");
+      await wait("closed history", screen => !screen.includes("agent tasks"));
+      await pi.quit();
+    }
+  },
+
   async tree() {
     // The plugin replaces Pi's tool cards, Thinking blocks, editor and footer; its packaged theme registers.
     const pi = new Pi("tree", agentDir("tree", [PLUGIN], { theme: "spine-dark" }), project("tree"));

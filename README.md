@@ -23,9 +23,26 @@ The same session, with and without the extension:
 - Thinking streams inside an eight-line window, then folds into its first clause as a title. `/thoughts` opens a read-only overlay with the full saved thinking of the session.
 - Edits and writes keep their own entries: an edit shows a short diff (`Updated src/price.js with 1 addition and 1 removal`), a write one line (`Wrote 12 lines to src/price.js`).
 - Ctrl+O keeps Pi's shortcut. Expanded, each tool block and each thinking body shows at most eight rows; an edit's diff keeps up to 20.
-- A borderless input panel and a single-line footer: `model thinking · directory` on the left, `72% context left` on the right.
+- A borderless input panel with a keyboard-accessible subagent list. The single-line footer shows `model thinking · directory` on the left and `52.1 tps · 72% context left` on the right.
 - Regular and fullscreen terminal modes, including live switching in `/settings`; the same compact entries, input panel, and footer work in both.
 - Two bundled themes: `spine-dark` and `spine-light`.
+
+## Subagents and output speed
+
+With Pi's example `subagent` extension, single calls, parallel groups and chains appear below the editor. Each row shows the assignment, recent activity, elapsed execution time and cumulative input plus output tokens, excluding cache counters. Queued work has no running clock. The list previews up to four rows and folds while you type.
+
+| Key | Action |
+| --- | --- |
+| ↓ in an empty editor | Select the first running task |
+| ↑ / ↓ or k / j | Select a task or `main` |
+| Enter | Inspect the selected task, or return to the editor from `main` |
+| ↑ / ↓, PgUp / PgDn, Home / End in details | Scroll the assignment and recent tool calls and replies |
+| ← / → in details | Switch tasks |
+| Esc | Return one level. Back in the editor, Esc interrupts as usual. |
+
+`/tasks` reopens the current or latest group until you switch sessions or branches, reload, or quit. Details are read-only, with bounded excerpts held in memory. Execution, cancellation and concurrency stay with the subagent extension. If you use `pi-subagents` with FleetView, use its own ↓ and `/subagents-fleet` controls. The compact theme highlights the selection in that list without registering a second one.
+
+`tps` measures the main model's output tokens per second for a single request. The final value uses the reported output and request duration, including the wait for the first token. Time spent running tools and child usage are excluded. During streaming, `≈` marks a provisional reading from partial usage or a rough estimate of four UTF-8 bytes per token. `—` indicates no valid reading. On narrow terminals, remaining context takes priority.
 
 ## Install
 
@@ -47,7 +64,7 @@ In regular mode, rows above the viewport keep their drawn bytes during ordinary 
 
 Settled history keeps its original blocks, components and change listeners. A new message interrupts playback at the live end of the conversation. Pi can reuse the same rows for repeated reads of a frame with unchanged spacing. Changes to theme or content still invalidate fullscreen history. See [the v2 design and invariants](doc/DESIGN_V2.md).
 
-The input panel reuses Pi's own editor object, so paste markers, undo, history, completion, and shortcuts keep working. Pressing Esc or submitting a message preserves Pi's native interrupt and steer behavior while immediately skipping any unplayed display backlog from the previous answer.
+The input panel reuses Pi's own editor object, so paste markers, undo, history, completion, and shortcuts keep working. In the editor, pressing Esc or submitting a message preserves Pi's native interrupt and steer behavior while immediately skipping any unplayed display backlog from the previous answer.
 
 ## Limits
 
@@ -76,13 +93,14 @@ The input panel reuses Pi's own editor object, so paste markers, undo, history, 
 
 ## Compatibility
 
-This revision was tested in both terminal modes with Pi 1.8.0 and 1.10.0 on Node 22.22.0. Earlier revisions were tested with Pi 1.3.0, 1.4.0 and 1.5.1. The extension depends on Pi's internal components and renderers. Rerun the scene tests when upgrading Pi. Requires Node >= 22.19.
+The task list and throughput display were tested in both terminal modes with Pi 1.10.0. Earlier revisions were also tested with Pi 1.3.0, 1.4.0, 1.5.1 and 1.8.0. The extension depends on Pi's internal components and renderers. Rerun the scene tests when upgrading Pi. Requires Node >= 22.19.
 
 ## Development
 
 ```sh
 npm test          # unit tests and frame-by-frame scenes on Pi's real InteractiveMode with a virtual clock
 npm run test:e2e  # tmux sessions with a scripted model
+node test/e2e/run.mjs agents  # six scripted children using Pi 1.10's bundled subagent example
 ```
 
 End-to-end tests need tmux and `pi` on `PATH`. They launch Pi inside tmux with a separate `PI_CODING_AGENT_DIR`, leaving your user Pi settings untouched. The `user_stack` scenario runs only when named (`node test/e2e/run.mjs user_stack`): it loads the local packages from your own Pi settings, and needs the `st` CLI when SpineTree is among them.
