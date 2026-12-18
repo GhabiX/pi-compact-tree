@@ -188,6 +188,22 @@ test('notice and provider errors retain complete diagnostic text in their own ro
   const rows = renderTool(card('cache_miss', { text: 'Cache miss' }, 'notice'), opts({ theme: { bold: t => t } }));
   assert.ok(rows[0].includes(fg256('warning', 'Cache miss')));
 });
+test('multiline CRLF provider errors, notices, and tool outputs never emit embedded line breaks or control chars', () => {
+  const html502 = 'Error: 502 <html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n</body>\r\n</html>\r\n';
+  const errRows = renderTool(card('provider_error', { text: html502 }, 'errored'), opts({ width: 80, theme: { bold: t => t } }));
+  assert.equal(errRows.length, 1);
+  assert.doesNotMatch(stripTerminalSequences(errRows[0]), /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u);
+  assert.ok(visibleWidth(errRows[0]) <= 78);
+  assert.match(stripTerminalSequences(errRows[0]), /^ ● Error: 502 <html> <head><title>502 Bad Gateway<\/title><\/head>/);
+
+  const noticeRows = renderTool(card('cache_miss', { text: 'Cache miss\r\n\x1b[31m59k\x1b[0m\x07 tokens' }, 'notice'), opts({ width: 80 }));
+  assert.deepEqual(noticeRows, [' ! Cache miss 59k tokens']);
+
+  const crlfTool = renderTool(card('bash', { command: 'curl -i' }, 'errored', 'HTTP/1.1 502\r\nBad Gateway\r\n'), opts({ width: 80 }));
+  assert.ok(crlfTool.every(row => !/[\r\n]/u.test(row)));
+  const crlfRun = renderRun([card('bash', { command: 'curl -i' }, 'errored', 'HTTP/1.1 502\r\nBad Gateway\r\n')], opts({ width: 80, current: false }));
+  assert.ok(crlfRun.every(row => !/[\r\n]/u.test(row)));
+});
 test('OSC-only native rows are invisible successors; substantive text is visible', () => {
   for (const row of ['', '   ', '\x1b]133;A\x07']) assert.equal(isVisibleNativeRows([row]), false);
   assert.equal(isVisibleNativeRows(['later']), true);
