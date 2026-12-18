@@ -45,7 +45,8 @@ function paintMarker(status: ToolStatus, pulse: number): string {
 
 export const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/gu, "");
 export const collapseWs = (text: string): string => text.replace(/\s+/gu, " ").trim();
-const finalizePreview = (text: string): string => collapseWs(stripAnsi(text));
+const finalizePreview = (text: string): string =>
+  collapseWs(stripTerminalSequences(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " "));
 
 export function basename(path: string): string {
   if (!path || path === "." || path === "~") return path;
@@ -282,7 +283,7 @@ export function renderThinking(
 }
 
 function outputLines(text: string): string[] {
-  const lines = normalizeTailRows(stripAnsi(text).replace(/\t/gu, "   ").split("\n"));
+  const lines = normalizeTailRows(stripAnsi(text).replace(/\r\n?/gu, "\n").replace(/\t/gu, "   ").split("\n"));
   return lines.length === 1 && lines[0] === "" ? [] : lines;
 }
 
@@ -354,7 +355,7 @@ export function renderTool(card: TreeCard, options: ItemOptions): string[] {
   const room = contentWidth(width);
   const marker = theme ? paintMarker(card.status, options.pulse) : statusMarker(card.status);
   if (isNoticeCard(card) || isProviderErrorCard(card)) {
-    const text = asString(card.args.text);
+    const text = finalizePreview(asString(card.args.text));
     return [truncateToWidth(` ${marker} ${theme ? fg256(isNoticeCard(card) ? "warning" : "error", text) : text}`, room, "…")];
   }
   const rows = [truncateToWidth(` ${marker} ${callText(card, room - BODY_INDENT, theme)}`, room, "…)")];
