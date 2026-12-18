@@ -101,6 +101,23 @@ test("provider errors from tool-call turns stay inside the process tree", (t) =>
   assert.doesNotMatch(rendered, /^Error: Codex error: overloaded/m);
 });
 
+test("multiline CRLF provider error HTML collapses to one terminal-safe row", (t) => {
+  boot(t);
+  const chat = new Container();
+  chat.addChild(new AssistantMessageComponent({
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: "502 <html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n</body>\r\n</html>\r\n",
+    content: [],
+  }, true));
+  const rows = chat.render(80);
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    assert.doesNotMatch(row, /[\r\n]/, `row must not contain raw CR/LF: ${JSON.stringify(row)}`);
+  }
+  assert.match(plain(chat), /● Error: 502 <html> <head><title>502 Bad Gateway<\/title><\/head>/);
+});
+
 test("a tool-call turn with prose keeps the prose native and its provider error in the process tree", (t) => {
   boot(t);
   const chat = new Container();
