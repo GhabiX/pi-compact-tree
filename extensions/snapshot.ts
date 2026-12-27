@@ -44,6 +44,7 @@ export type PaintRun = { offset: number; blocks: readonly PublishedBlock[] };
 type StationarySpan = {
   blocks: SnapshotBlock[];
   published: PublishedBlock[];
+  rows?: readonly string[];
   height: number;
   ids: Set<string>;
   sources: Set<string>;
@@ -159,7 +160,7 @@ function intermediate(motion: LocalMotion, frozenPrefix?: readonly string[]): Sn
 
 function targetState(target: SnapshotTarget, span?: StationarySpan): CommittedState {
   const blocks = checkedBlocks(target.blocks, span);
-  const hasRows = span && span.height > 0 && matchSpan(blocks, span) >= 0 ? true : blocks.some((b) => b.rows.length);
+  const hasRows = blocks.some((b) => b.rows.length);
   const kind = target.kind ?? (hasRows ? "committed" : "empty");
   if (kind === "fallback") assert.ok(typeof target.reason === "string", "fallback requires a reason");
   return { kind, blocks, structureKey: target.structureKey ?? kind, reason: target.reason };
@@ -196,7 +197,10 @@ export class FrameCoordinator {
   private viewportTop = 0;
   private owner: OwnerState | undefined;
   private coldSpan: StationarySpan | undefined;
-  private publication: { height: number; owners: RenderResult[]; paintRuns: readonly PaintRun[] } | undefined;
+  private publication: {
+    height: number; owners: RenderResult[]; paintRuns: readonly PaintRun[];
+    coldAt: number; layout?: { at: number; padding: number; rows: readonly string[] };
+  } | undefined;
 
   register(initial: SnapshotTarget = { blocks: [] }): void {
     assert.ok(!this.owner, "the root is already registered");
@@ -219,8 +223,7 @@ export class FrameCoordinator {
     const owner = this.requireOwner();
     assert.ok(Number.isFinite(now), "snapshot stage uses finite monotonic milliseconds");
     const latest = owner.local.latest;
-    const hasRows = this.coldSpan && this.coldSpan.height > 0 && matchSpan(target.blocks, this.coldSpan) >= 0
-      ? true : target.blocks.some((b) => b.rows.length);
+    const hasRows = target.blocks.some((b) => b.rows.length);
     const kind = target.kind ?? (hasRows ? "committed" : "empty");
     if (owner.geometryReady && latest.kind === kind && latest.reason === target.reason &&
         latest.structureKey === (target.structureKey ?? kind) && sameBlocks(latest.blocks, target.blocks)) return "unchanged";
@@ -279,17 +282,39 @@ export class FrameCoordinator {
       const barrier: RenderResult = {
         kind: "empty", phase: "barrier", rootRevision: this.rootRevision, structureKey: current.structureKey, reason: current.reason,
       };
-      this.publication = { height: 0, owners: [barrier], paintRuns: [] };
+      this.publication = { height: 0, owners: [barrier], paintRuns: [], coldAt: -1 };
       return [barrier];
     }
     const published = this.publishBlocks(owner, this.rootRevision);
-    this.publication = { height: published.height, owners: [published.result], paintRuns: published.paintRuns };
+    this.publication = { height: published.height, owners: [published.result], paintRuns: published.paintRuns, coldAt: published.coldAt };
     return [published.result];
   }
 
   readBlocks(): readonly PublishedBlock[] {
     assert.ok(this.publication, "snapshot coordinator has no publication");
     return this.publication.owners[0].blocks ?? [];
+  }
+
+  /** One read-only host layout per publication. Padding is outside document history. */
+  readRows(at = 0, padding = 0): readonly string[] {
+    const blocks = this.readBlocks(), publication = this.publication!;
+    const cached = publication.layout;
+    if (cached && cached.at === at && cached.padding === padding) return cached.rows;
+
+    const span = this.coldSpan, start = publication.coldAt;
+    const end = start + (span?.blocks.length ?? 0);
+    const gap = padding ? { at, rows: Array<string>(padding).fill("") } : undefined;
+    let rows: string[];
+    if (span && start >= 0 && (!gap || at <= start || at >= end)) {
+      span.rows ??= materialize(span.published);
+      const head = materialize(blocks.slice(0, start), gap && at <= start ? gap : undefined);
+      const tail = materialize(blocks.slice(end), gap && at >= end ? { ...gap, at: at - end } : undefined);
+      rows = head.concat(span.rows, tail);
+    } else {
+      rows = materialize(blocks, gap);
+    }
+    publication.layout = { at, padding, rows };
+    return rows;
   }
 
   readPaintRuns(): readonly PaintRun[] {
@@ -405,7 +430,8 @@ export class FrameCoordinator {
         for (const source of target?.sources ?? []) unmergedSources.add(source);
       }
     }
-    const next: SnapshotBlock[] = [], entering: { motion: LocalMotion; rows: number }[] = [];
+    const next: SnapshotBlock[] = [], entering = new Map<LocalMotion, number>();
+    let enteringRows = 0;
     for (const id of order) {
       const old = currentById.get(id), desired = desiredById.get(id), removing = !desired && !pinned.has(id);
       const target = desired ?? (removing ? { ...old!, rows: [], shape: `removed:${old!.shape}` } : old!);
@@ -426,16 +452,24 @@ export class FrameCoordinator {
       if (!target.playback && structural && !removing && from.rows.length !== target.rows.length) {
         const rows = Math.abs(target.rows.length - from.rows.length);
         const m: LocalMotion = { from, target, removing, startedAt: Math.ceil(now / TICK_MS) * TICK_MS, progress: 0, durationMs: motionMs(rows) };
-        if (from.rows.length === 0) entering.push({ motion: m, rows });
+        if (from.rows.length === 0) { entering.set(m, rows); enteringRows += rows; }
         local.motions.set(id, m); next.push(from);
       } else if (!removing) next.push(target);
     }
-    const rows = entering.reduce((sum, s) => sum + s.rows, 0), rowMs = motionMs(rows) / Math.max(1, rows);
-    let at = Math.max(
-      Math.ceil(now / TICK_MS) * TICK_MS,
-      ...[...local.motions.values()].filter((m) => !entering.some((s) => s.motion === m)).map((m) => m.startedAt + m.durationMs),
-    );
-    for (const { motion, rows: r } of entering) { motion.startedAt = at; motion.durationMs = Math.max(1, r) * rowMs; at += motion.durationMs; }
+    if (enteringRows > 0) {
+      // New entries share one bar after motions already in flight. Scan once,
+      // without expanding the history into function arguments.
+      const rowMs = motionMs(enteringRows) / enteringRows;
+      let at = Math.ceil(now / TICK_MS) * TICK_MS;
+      for (const motion of local.motions.values()) {
+        if (!entering.has(motion)) at = Math.max(at, motion.startedAt + motion.durationMs);
+      }
+      for (const [motion, rows] of entering) {
+        motion.startedAt = at;
+        motion.durationMs = rows * rowMs;
+        at += motion.durationMs;
+      }
+    }
     const ordered = new Set(order);
     for (const id of local.motions.keys()) if (!ordered.has(id)) local.motions.delete(id);
     return next;
@@ -484,7 +518,7 @@ export class FrameCoordinator {
   }
 
   private updateColdSpan(
-    blocks: readonly SnapshotBlock[], published: readonly PublishedBlock[], motions: ReadonlyMap<string, LocalMotion>,
+    blocks: readonly SnapshotBlock[], published: readonly PublishedBlock[], motions: ReadonlyMap<string, LocalMotion>, reusedAt: number,
   ): { start: number; len: number; headHeight: number } {
     const eligible = (i: number) =>
       Boolean(blocks[i]?.cold && published[i]?.phase === "stable" && !blocks[i].playback && !blocks[i].paint?.length && !motions.has(blocks[i].id));
@@ -499,7 +533,9 @@ export class FrameCoordinator {
     const prev = this.coldSpan;
     if (prev && prev.blocks.length > 0 && first + prev.blocks.length <= blocks.length && blocks[first] === prev.blocks[0]) {
       let matchesPrev = true;
-      for (let k = 1; k < prev.blocks.length; k += 1) {
+      // Reusing the published span already checked identity and excluded
+      // all moving/deferred IDs. Only a newly extended tail needs inspection.
+      for (let k = 1; first !== reusedAt && k < prev.blocks.length; k += 1) {
         if (blocks[first + k] !== prev.blocks[k] || !eligible(first + k)) { matchesPrev = false; break; }
       }
       if (matchesPrev) {
@@ -507,6 +543,7 @@ export class FrameCoordinator {
         while (end < blocks.length && eligible(end)) end += 1;
         for (let k = first + prev.blocks.length; k < end; k += 1) {
           const b = blocks[k];
+          prev.rows = undefined;
           prev.blocks.push(b);
           prev.published.push(published[k]);
           prev.height += b.rows.length;
@@ -551,7 +588,7 @@ export class FrameCoordinator {
     return preservesFrozenBlocks(committed, blocks, boundary);
   }
 
-  private publishBlocks(owner: OwnerState, rootRevision: number): { result: RenderResult; height: number; paintRuns: readonly PaintRun[] } {
+  private publishBlocks(owner: OwnerState, rootRevision: number): { result: RenderResult; height: number; paintRuns: readonly PaintRun[]; coldAt: number } {
     const local = owner.local, boundary = this.viewportTop, candidate = local.staged ?? local.visible;
     const span = this.coldSpan, sCand = matchSpan(candidate, span);
     const candHeight = span && sCand >= 0
@@ -580,7 +617,7 @@ export class FrameCoordinator {
       };
     };
     let published: PublishedBlock[];
-    let totalHeight: number;
+    let totalHeight: number, reusedAt = -1;
     if (span && sBlocks >= 0 &&
         ![...local.motions.keys()].some((id) => span.ids.has(id)) &&
         !local.deferred.some((e) => span.ids.has(e.id))) {
@@ -588,6 +625,7 @@ export class FrameCoordinator {
       const headPub: PublishedBlock[] = [], tailPub: PublishedBlock[] = [];
       for (let i = 0; i < sBlocks; i += 1) headPub.push(toPublished(blocks[i]));
       for (let i = sBlocks + m; i < blocks.length; i += 1) tailPub.push(toPublished(blocks[i]));
+      reusedAt = sBlocks;
       published = headPub.concat(span.published, tailPub);
       totalHeight = tail.retained
         ? heightRange(blocks, 0, sBlocks) + span.height + heightRange(blocks, sBlocks + m, blocks.length)
@@ -599,12 +637,12 @@ export class FrameCoordinator {
     const result: RenderResult = {
       kind: totalHeight && local.latest.kind === "empty" ? "committed" : local.latest.kind,
       phase, rootRevision, structureKey: owner.committed.structureKey, reason: local.latest.reason,
-      progress: moving.length ? Math.min(...moving.map((m) => m.progress)) : local.progress,
+      progress: moving.length ? moving.reduce((min, m) => Math.min(min, m.progress), 1) : local.progress,
       deferred: local.deferred.map((e) => ({ ...e })),
       blocks: published,
     };
     local.event = "stable"; local.progress = undefined;
-    const updated = this.updateColdSpan(blocks, published, local.motions);
+    const updated = this.updateColdSpan(blocks, published, local.motions, reusedAt);
     const paintRuns: readonly PaintRun[] = updated.start >= 0 && updated.len > 0
       ? [
           ...(updated.start > 0 ? [{ offset: 0, blocks: published.slice(0, updated.start) }] : []),
@@ -613,6 +651,6 @@ export class FrameCoordinator {
             : []),
         ]
       : [{ offset: 0, blocks: published }];
-    return { result, height: totalHeight, paintRuns };
+    return { result, height: totalHeight, paintRuns, coldAt: updated.start };
   }
 }

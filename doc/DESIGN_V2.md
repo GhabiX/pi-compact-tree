@@ -1,6 +1,6 @@
 # `@spinejit/pi-compact-tree` v2：双模式投影与回执不变量
 
-本文基于原始《第一性原理架构重构设计稿（v2：正交双层架构与双模式统一支持）》，按当前 **0.2.1** 实现修订。它记录实现契约，不把原稿中的优化设想、旧代码量表或旧性能数据当作当前结果。
+本文记录 0.2.2 之后的实现约定。本次在 Pi 1.8.0 和 1.10.0 的两种终端模式下复核。
 
 ## 一、两层职责
 
@@ -10,7 +10,7 @@
 
 | 模式 | 根与历史 | 回执依据 |
 | --- | --- | --- |
-| `regular` / `TuiMainScreen` | 以宿主 `previousLines`、`previousViewportTop` 为冻结事实；适配底部六区、弹性空白与鼠标坐标 | 完成渲染后的 `captureRenderState()`，核对宽高、可见范围与正文 |
+| `regular` / `TuiMainScreen` | 以宿主 `previousLines`、`previousViewportTop` 为冻结依据，适配底部六区、弹性空白与鼠标坐标 | 绘制后同步读取屏幕字段，核对宽高、可见范围与正文。实例自定义了 `captureRenderState()` 或字段不全时，仍调用该方法 |
 | `fullscreen` / `TuiAltScreen` + `ScrollView` | 投影根为 `documentContainer`；协调器冻结水位为 0，历史可寻址 | 完成渲染后的 `currentLayout.root`、文档 layout box／clip／lineOffset 与 `getScreenLines()` |
 
 fullscreen 的冻结水位为 0 **不等于实际滚动位置为 0**；不能拿文档 buffer 或语义 publication 充当屏幕回执。插件只改变显示，不改 transcript、工具执行或会话语义。
@@ -71,6 +71,8 @@ fullscreen 只有宿主 `doRender()` 完成后，找到 **实际 `currentLayout`
 
 运行中 `regular ↔ fullscreen` 重绑实际 renderer 的 `doRender`／`invalidate` 观察器和默认编辑器样式，保留语义 `ProjectionCache` 与正在播放的 Flow。**冷缓存重置、旧根协调器 dispose、根帧重建**；切回 regular 还可调用 `resetRenderState()`。因此是进度延续，不是保留全部物理视口状态或旧协调器。
 
+新条目的开始时刻取当前十六分格点与已有动画最晚截止时刻中的较晚者。按插入顺序记录新动作及其行数，单次扫描已有动作，再按行数分配时长。大量区块同时变高时也只逐项求最小进度和最晚时间，避免将整段历史展开为函数实参导致栈溢出。
+
 ## 三、mutableHistory 与冷缓存失效
 
 `mutableHistory` 仅在 fullscreen 根渲染期间启用。cold 除了校验宽度、expanded 与组件前缀身份，还必须在可改写历史发生以下变化时 `resetCold()` 后重新投影：
@@ -80,6 +82,12 @@ fullscreen 只有宿主 `doRender()` 完成后，找到 **实际 `currentLayout`
 - 子树中含没有任何受监听方法的裸 native 对象时，顶层条目保留在 `unhookedCold` 列表中按需复核输入变化。
 
 宽度、展开态或前缀组件变化也使缓存失效；Ctrl+O 重投影若字节完全相同可复用旧切片。regular 的样式 epoch 变化本身不强行改写冻结冷字节，不能把 fullscreen 的可改写策略套到终端 scrollback 上。
+
+### 文档容器和新回合
+
+Pi 的标准文档包含页头、资源区和聊天区三个原生 `Container`。`documentFrame()` 复用三个区各自的投影和变更监听，父层只拼接区块、计算鼠标布局。只要文档已有独立缓存、渲染方法被替换、子项数量变化，或子项有自己的投影语义，就回到 `frameOf()`。这样既能避免新增一条消息时父层遍历整棵聊天子树，又能保留扩展自定义的布局。
+
+中断播放时，`ProjectionCache.interrupt()` 只将冷切点以后的条目标为待检查。已退休的来源不再参与播放，原先的变更监听仍然有效。`message_end` 只遍历待结束的工具调用 ID。regular 模式没有待确认的绘制区间时，省去屏幕回执核对。屏幕数组只在当前同步调用中读取。
 
 ## 四、重建、重载与清理
 
@@ -93,6 +101,10 @@ fullscreen 只有宿主 `doRender()` 完成后，找到 **实际 `currentLayout`
 - `test/queue-offscreen.test.mjs`：buffer 与 draw 分离、过期回执拒绝、settle 时间与回收／reset。
 - `test/projection.test.mjs`、`test/snapshot-coordinator.test.mjs`：冷切片、hooks、失效、块身份与冻结发布约束。
 
-协调器对连续稳定冷块维护 `StationarySpan`（缓存原块引用、已发布块、累计行高及 `id`／`sources` 集合）：经冷块指针引用恒等校验且与首尾块无 source 重叠时，省去冷历史的 `Map`／`Set` 构建、冻结约束协调、高度过渡推进、对象重分配与 `readPaintRuns()` 回执扫描；新回合进入冷区时增量追加新冷块，冷块因主题切换或内容变更被替换时重建。每帧仍保留冷块指针引用比对与 `materialize()` 的预分配数组顺序行拷贝，宿主 `TuiMainScreen`／`TuiAltScreen` 仍执行自身的布局与终端行 diff，因此不声称严格的渐近 $O(1)$ 总帧复杂度。
+`StationarySpan` 保留连续稳定冷块的原始引用、发布结果、累计行高和来源集合。引用一致且首尾没有共享来源时，协调器可以跳过这一段的映射表构建、冻结协调、高度过渡和回执扫描。追加或替换冷块时同步更新缓存。
+
+`readRows(at, padding)` 为每次发布保留最近一份只读行布局。重复读取且留白位置、行数不变时直接复用。新布局可拼接头部、静止区间的行与尾部。留白落在区间内部时退回完整的 `materialize()`。要求可变数组的旧版宿主仍拿到副本。每次发布仍可能检查历史块引用、拼接行，Pi 也会布局并比较终端行，整帧成本仍会随历史长度增长。
+
+本次用 `npm test` 在 Pi 1.8.0、1.10.0 上复核上述约束，并在 1.10.0 上运行 `npm run test:e2e`。另外用固定时钟和相同输入比较 40、80、120 列的两种模式，每个 Pi 版本各 3,039 对帧，屏幕状态、终端输出和文档块的摘要一致。
 
 自动 layout／scroll 测试不等于跨终端的手动鼠标验证；Termux、图片和复杂动态浮层的真实终端覆盖仍有限。`doc/DESIGN.md` 为旧文档，若与本篇冲突，以本篇及当前实现为准。

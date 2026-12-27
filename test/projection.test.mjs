@@ -424,3 +424,28 @@ test('a finished single item keeps the motion clock armed while waiting for its 
  assert.equal(armed,1);
  cache.dispose();stopMotion();
 });
+
+test("interrupt preserves cold listeners and subsequent mutable history still refreshes", () => {
+  const old = thinkingCard("BEFORE"), tail = thinkingCard("TAIL");
+  const children = [old, { render: () => ["boundary"] }, tail];
+  const o = { ...options(), mutableHistory: true, confirmPaint: true };
+  const cache = new HostRowsCache();
+  const original = old.updateResult;
+  const first = cache.prepare(children, 80, o);
+  assert.ok(cache.advanceCold(first.rows.length, first.blocks));
+  const wrapped = old.updateResult, prefix = cache.cold;
+  assert.notEqual(wrapped, original);
+  cache.interrupt();
+  children.push(processCard("write"));
+  cache.prepare(children, 80, o);
+  assert.equal(old.updateResult, wrapped);
+  assert.equal(cache.cold, prefix);
+  old.args.thinking = "AFTER";
+  old.lastMessage.content[0].thinking = "AFTER";
+  old.updateResult(old.result);
+  const after = cache.prepare(children, 80, o);
+  assert.match(after.rows.join("\n"), /AFTER/);
+  assert.doesNotMatch(after.rows.join("\n"), /BEFORE/);
+  cache.dispose();
+  assert.equal(old.updateResult, original);
+});

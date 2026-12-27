@@ -2,7 +2,7 @@
  * Compact process tree for Pi's terminal UI (regular and fullscreen modes),
  * plus a borderless input panel, working line, and single-line footer.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, MessageStartEvent } from "@earendil-works/pi-coding-agent";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, CURSOR_MARKER, MouseRegion, Spacer, Text, stripTerminalSequences, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { showThoughts } from "./thoughts.ts";
@@ -37,7 +37,7 @@ type ChildLinesLayout = {
   parts: { readonly length: number; readonly [index: number]: string }[];
   lines: readonly string[];
 };
-type LayoutContainer = Container & {
+type LayoutContainer = {
   mouseLayout?: LegacyMouseLayout;
   childLines?: ChildLinesLayout;
 };
@@ -46,7 +46,7 @@ type LayoutContainer = Container & {
 const USES_CHILD_LINES = Object.hasOwn(new Container(), "childLines");
 
 function readContainerLayout(container: Container): readonly ContainerLayoutChild[] | undefined {
-  const raw = container as LayoutContainer;
+  const raw = container as unknown as LayoutContainer;
   if (raw.childLines) {
     const { children, parts } = raw.childLines;
     return children.map((component, index) => ({ component, height: parts[index]?.length ?? 0 }));
@@ -59,7 +59,7 @@ function writeContainerLayout(
   width: number,
   entries: ContainerLayoutChild[],
 ): void {
-  const raw = container as LayoutContainer;
+  const raw = container as unknown as LayoutContainer;
   if (USES_CHILD_LINES) {
     // Store O(1) length-only parts with empty lines:
     // - dispatchMouseToChildLines reads only children[i] and parts[i].length.
@@ -134,6 +134,7 @@ type HostBoundary = {
 
 let liveMessages = new WeakMap<object, WeakRef<object> | undefined>();
 let liveToolCalls = new Map<string, { ended: boolean; owner?: WeakRef<object> }>();
+const pendingTools = new Set<string>();
 let steeringSubmissions = 0;
 let agentSettled = true;
 let readTheme: (() => TreeTheme) | undefined;
@@ -145,7 +146,7 @@ let mutableHistory = false;
 let excludedComponents: ReadonlySet<Child> | undefined;
 let nativeComponents: ReadonlySet<Child> | undefined;
 
-const resetLiveClaims = (): void => { liveMessages = new WeakMap(); liveToolCalls = new Map(); };
+const resetLiveClaims = (): void => { liveMessages = new WeakMap(); liveToolCalls = new Map(); pendingTools.clear(); };
 
 function withNative<T>(state: PatchState, fn: () => T): T {
   const active = state.active;
@@ -182,6 +183,17 @@ function interruptPlayback(state: PatchState): void {
     const frame = ref.deref();
     if (frame) frame.interruptPending = true;
   }
+}
+
+// A regular Pi renderer exposes the same fields captureRenderState clones.
+// Read them synchronously during this draw only. Respect custom capture hooks.
+function screenState(root: any) {
+  if (typeof root.captureRenderState !== "function") return undefined;
+  if (!Object.hasOwn(root, "captureRenderState") && Array.isArray(root.previousLines) &&
+      Number.isFinite(root.previousWidth) && Number.isFinite(root.previousHeight) && Number.isFinite(root.previousViewportTop)) {
+    return root;
+  }
+  return root.captureRenderState();
 }
 
 function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean): () => void {
@@ -247,7 +259,7 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
       }
 
       if (raw.captureRenderState && container !== raw && container !== tui && container?.children !== raw.children) return undefined;
-      const captured = raw.captureRenderState?.();
+      const captured = screenState(raw);
       const top = captured?.previousViewportTop ?? raw.previousViewportTop;
       let viewportTop = typeof top === "number" && Number.isFinite(top) ? Math.max(0, top) : 0;
       const bottom = captured && hasRegions ? { document: children[0] as Container, regions: children.slice(1) as Container[] } : undefined;
@@ -272,7 +284,7 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
     attachMotionScheduler(requestRender);
     let inputActive = true;
     let restoreInputObservation: (() => void) | undefined;
-    const disposeInput = ctx.ui.onTerminalInput(() => {
+    const disposeInput = ctx.ui.onTerminalInput((): undefined => {
       restoreInputObservation?.();
       bindHost();
       const root = (paintRoot ?? unwrapTui(tui as object)) as any;
@@ -350,6 +362,12 @@ function observePaint(container: Container, state: PatchState, beforeRender?: ()
     const frame = state.rootFrames.get(container);
     if (!frame) return result;
 
+    const runs = frame.coordinator.readPaintRuns();
+    if (!frame.reprint && !frame.coordinator.hasDeferred && !runs.some((run) => run.blocks.some((b) => b.paint?.length))) {
+      frame.fullRedrawn = false;
+      return result;
+    }
+
     if (this.mode === "fullscreen") {
       // Use the completed layout, not the semantic publication, as the viewport
       // oracle. Search/selection/flashes can still alter its final screen bytes.
@@ -362,7 +380,7 @@ function observePaint(container: Container, state: PatchState, beforeRender?: ()
       while (parent) { if (parent.scrollView) { scroll = parent.scrollView; break; } parent = parent.parent; }
       const screen = this.getScreenLines();
       let resume = false;
-      for (const run of frame.coordinator.readPaintRuns()) {
+      for (const run of runs) {
         let at = run.offset;
         for (const block of run.blocks) {
           for (const span of block.paint ?? []) {
@@ -388,12 +406,12 @@ function observePaint(container: Container, state: PatchState, beforeRender?: ()
       return result;
     }
 
-    const painted = this.captureRenderState?.();
+    const painted = screenState(this);
     if (!painted || painted.previousWidth !== frame.width || painted.previousHeight !== this.terminal.rows) return result;
     const minPaintedRow = frame.fullRedrawn ? 0 : painted.previousViewportTop;
     frame.fullRedrawn = false;
     let resume = false;
-    for (const run of frame.coordinator.readPaintRuns()) {
+    for (const run of runs) {
       let at = run.offset;
       for (const block of run.blocks) {
         if (block.paint?.length) {
@@ -524,10 +542,11 @@ function projectComponent(component: Child): ProjectionItem {
       typeof component.setExpanded === "function" &&
       typeof (component as unknown as { updateResult?: unknown }).updateResult === "function") {
     if (toolLifecycle(component) === "queued") return "hidden";
-    const tool = component as DuckTool & { toolCallId: string; argsComplete: boolean };
+    const tool = component as DuckTool & { toolCallId?: string; argsComplete?: boolean };
     return {
-      ...component, playbackSource: isLiveTool(tool, tool.toolCallId),
-      playbackEnded: tool.argsComplete === true || tool.executionStarted === true || liveToolCalls.get(tool.toolCallId)?.ended === true,
+      ...component, playbackSource: tool.toolCallId !== undefined && isLiveTool(tool, tool.toolCallId),
+      playbackEnded: tool.argsComplete === true || tool.executionStarted === true ||
+        (tool.toolCallId !== undefined && liveToolCalls.get(tool.toolCallId)?.ended === true),
     };
   }
   return undefined;
@@ -668,7 +687,7 @@ function prepareBottom(
   state: PatchState, boundary: NonNullable<HostBoundary["bottom"]>, width: number, height: number,
   held: readonly SnapshotBlock[] = [], heldViewportTop?: number,
 ): BottomFrame {
-  const documentBlocks = frameOf(boundary.document, width, state);
+  const documentBlocks = documentFrame(boundary.document, width, state);
   let playback: SnapshotBlock | undefined;
   if (confirmPaint) {
     const hasUnbufferedPaint = (b: SnapshotBlock) =>
@@ -703,10 +722,10 @@ function prepareBottom(
     }
     admitted = documentBlocks.slice(0, end);
   }
-  const blocks = [...admitted, ...boundary.regions.map((r, i) => {
+  const blocks = admitted.concat(boundary.regions.map((r, i) => {
     const id = layoutId(state, r);
     return { id, kind: "native" as const, rows: slices[i].rows, shape: id };
-  })];
+  }));
   return { ...boundary, blocks, slices };
 }
 
@@ -738,7 +757,13 @@ function retainHeightReflow(container: Container, state: PatchState, frame: Root
   frame.coordinator.observeAvailableBoundary(viewport.viewportTop);
 }
 
-function placeBottom(container: Container, state: PatchState, frame: RootFrame, bottom: BottomFrame, viewport: HostBoundary, width: number): string[] {
+function hostRows(frame: RootFrame, at = 0, padding = 0): readonly string[] {
+  const rows = frame.coordinator.readRows(at, padding);
+  // Pre-1.6 renderers and non-Pi callers may mutate the returned array.
+  return USES_CHILD_LINES && frame.host ? rows : rows.slice();
+}
+
+function placeBottom(container: Container, state: PatchState, frame: RootFrame, bottom: BottomFrame, viewport: HostBoundary, width: number): readonly string[] {
   const blocks = publishedBlocks(frame.coordinator);
   const firstBottom = findBlockIndexFromEnd(blocks, layoutId(state, bottom.regions[0]));
   const native = blocks.slice(firstBottom);
@@ -764,7 +789,7 @@ function placeBottom(container: Container, state: PatchState, frame: RootFrame, 
   }
   writeContainerLayout(container, width, mouseChildren);
   frame.bottom = { documentHeight };
-  return materialize(blocks, padding ? { at: firstBottom, rows: Array<string>(padding).fill("") } : undefined);
+  return hostRows(frame, firstBottom, padding);
 }
 
 function disposeProjectionCaches(state: PatchState): void {
@@ -777,6 +802,43 @@ function disposeProjectionCaches(state: PatchState): void {
   }
   state.roots = new Set();
   state.rootFrames = new WeakMap();
+}
+
+function nativeBoundary(container: Container, width: number, state: PatchState): SnapshotBlock[] {
+  const frames = container.children.map((c) => projectComponent(c) === "hidden" ? [] : frameOf(c, width, state));
+  writeContainerLayout(
+    container,
+    width,
+    container.children.map((component, i) => {
+      const childCache = component instanceof Container ? state.cacheByContainer.get(component) : undefined;
+      const cachedRows = frames[i].length > 0 && frames[i] === state.frameBlocks.get(component) ? childCache?.committedRows : undefined;
+      return { component, height: cachedRows ?? frames[i].reduce((sum, b) => sum + b.rows.length, 0) };
+    }),
+  );
+  if (frames.length === 3) return frames[0].concat(frames[1], frames[2]);
+  let totalLen = 0;
+  for (let i = 0; i < frames.length; i += 1) totalLen += frames[i].length;
+  const out = new Array<SnapshotBlock>(totalLen);
+  let k = 0;
+  for (let i = 0; i < frames.length; i += 1) {
+    const part = frames[i];
+    for (let j = 0; j < part.length; j += 1) out[k++] = part[j];
+  }
+  return out;
+}
+
+// The stock document only lays out plain header, resources and chat containers.
+// Each section already owns its subtree. Observing them again from here would
+// re-walk the full transcript whenever chat.addChild fires.
+function documentFrame(document: Container, width: number, state: PatchState): readonly SnapshotBlock[] {
+  if (state.cacheByContainer.has(document) || document.render !== state.wrapper || document.children.length !== 3 ||
+      !document.children.every((c) => Object.getPrototypeOf(c) === Container.prototype && c.render === state.wrapper && projectComponent(c) === undefined)) {
+    return frameOf(document, width, state);
+  }
+  layoutId(state, document);
+  const blocks = nativeBoundary(document, width, state);
+  state.frameBlocks.set(document, blocks);
+  return blocks;
 }
 
 function renderChildren(container: Container, width: number, state: PatchState): readonly SnapshotBlock[] {
@@ -797,25 +859,7 @@ function renderChildren(container: Container, width: number, state: PatchState):
     renderNative: (c, w) => renderNative(c, w, state),
     renderFallback: (_children, currentWidth, reason) => {
       if (reason === "native-boundary") {
-        const frames = container.children.map((c) => projectComponent(c) === "hidden" ? [] : frameOf(c, currentWidth, state));
-        writeContainerLayout(
-          container,
-          currentWidth,
-          container.children.map((component, i) => {
-            const childCache = component instanceof Container ? state.cacheByContainer.get(component) : undefined;
-            const cachedRows = frames[i].length > 0 && frames[i] === state.frameBlocks.get(component) ? childCache?.committedRows : undefined;
-            return { component, height: cachedRows ?? frames[i].reduce((sum, b) => sum + b.rows.length, 0) };
-          }),
-        );
-        let totalLen = 0;
-        for (let i = 0; i < frames.length; i += 1) totalLen += frames[i].length;
-        const out = new Array<SnapshotBlock>(totalLen);
-        let k = 0;
-        for (let i = 0; i < frames.length; i += 1) {
-          const part = frames[i];
-          for (let j = 0; j < part.length; j += 1) out[k++] = part[j];
-        }
-        return out;
+        return nativeBoundary(container, currentWidth, state);
       }
       const rows = withNative(state, () => state.originalRender.call(container, currentWidth));
       const mouseChildren = readContainerLayout(container) ?? [];
@@ -862,7 +906,7 @@ function containerFrame(container: Container, width: number, state: PatchState):
   return blocks;
 }
 
-function renderPatched(container: Container, width: number, state: PatchState, tick?: MotionSample): string[] {
+function renderPatched(container: Container, width: number, state: PatchState, tick?: MotionSample): readonly string[] {
   const rootFrame = frameDepth === 0;
   if (rootFrame && tick === undefined) {
     const pending = state.rootFrames.get(container);
@@ -901,7 +945,8 @@ function renderPatched(container: Container, width: number, state: PatchState, t
   }
 
   const priorFrame = state.rootFrames.get(container);
-  const priorDocumentHeight = !priorFrame && viewport?.bottom && previousDocumentHeight(container, viewport.bottom, viewport.previousLines);
+  const priorDocumentHeight = !priorFrame && viewport?.bottom
+    ? previousDocumentHeight(container, viewport.bottom, viewport.previousLines) : undefined;
   const printed = viewport?.bottom && viewport.host && viewport.viewportTop > 0 && viewport.previousLines?.length &&
     !priorFrame && priorDocumentHeight !== undefined
     ? printedDocument(state, viewport.bottom.document, viewport.previousLines, Math.max(viewport.viewportTop, priorDocumentHeight), viewport.viewportTop, width)
@@ -922,7 +967,8 @@ function renderPatched(container: Container, width: number, state: PatchState, t
       priorFrame && publishedBlocks(priorFrame.coordinator),
       viewport.overlay ? viewport.viewportTop : undefined,
     );
-    const blocks = bottom?.blocks ?? containerFrame(container, width, state);
+    const blocks = bottom?.blocks ?? (viewport?.mode === "fullscreen"
+      ? documentFrame(container, width, state) : containerFrame(container, width, state));
     const now = tick?.now ?? motionNow(), viewportTop = viewport?.viewportTop ?? 0, mode = viewport?.mode ?? "regular";
     const geometry = JSON.stringify([width, viewport?.rows]);
     let frame = state.rootFrames.get(container);
@@ -1020,7 +1066,9 @@ function renderPatched(container: Container, width: number, state: PatchState, t
           if (step) {
             nextBlocks ??= [...published];
             state.frameBlocks.set(child, [...step.cold.blocks, ...own.slice(step.replaced.length)]);
-            nextBlocks.splice(idx, step.replaced.length, ...step.cold.blocks);
+            // Sealing replaces blocks one for one. A spread into splice can
+            // exceed the engine's argument limit on long transcripts.
+            for (let j = 0; j < step.cold.blocks.length; j++) nextBlocks[idx + j] = step.cold.blocks[j];
           }
         }
         if (nextBlocks) {
@@ -1041,7 +1089,7 @@ function renderPatched(container: Container, width: number, state: PatchState, t
     }
     if (frame.coordinator.hasPending) armMotion(frame);
     else clearMotion(frame);
-    return bottom ? placeBottom(container, state, frame, bottom, viewport!, width) : materialize(publishedBlocks(frame.coordinator));
+    return bottom ? placeBottom(container, state, frame, bottom, viewport!, width) : hostRows(frame);
   } finally {
     frameDepth -= 1;
     if (rootFrame) { excludedComponents = undefined; nativeComponents = undefined; confirmPaint = false; mutableHistory = false; }
@@ -1081,7 +1129,7 @@ function patchContainer(): PatchState {
     styleEpoch: 0, frameBlocks: new WeakMap(), layoutIds: new WeakMap(), nextLayoutId: 0,
   };
   attachRootClock(state);
-  proto.render = state.wrapper = function (width: number): readonly string[] {
+  proto.render = state.wrapper = function (this: Container, width: number): readonly string[] {
     if (!state.active) return state.originalRender.call(this, width);
     return state.render(this, width) ?? state.originalRender.call(this, width);
   };
@@ -1119,28 +1167,30 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
   pi.on("input", (event) => {
     if (event.source === "interactive" && event.streamingBehavior === "steer") steeringSubmissions += 1;
   });
-  for (const type of ["message_start", "message_update", "message_end"] as const) {
-    pi.on(type, (event) => {
-      if (type === "message_start" && event.message.role === "user") interruptPlayback(patchState);
-      if (event.message.role === "assistant") {
-        if (!liveMessages.has(event.message)) liveMessages.set(event.message, undefined);
-        for (const part of event.message.content) {
-          if (part.type === "toolCall") {
-            const prev = liveToolCalls.get(part.id);
-            liveToolCalls.set(part.id, { ended: type === "message_end" || prev?.ended === true, owner: prev?.owner });
-          }
-        }
-        if (type === "message_end") for (const entry of liveToolCalls.values()) if (!entry.ended) entry.ended = true;
-      }
-    });
-  }
+  const trackMessage = (type: "message_start" | "message_update" | "message_end", message: MessageStartEvent["message"]) => {
+    if (type === "message_start" && message.role === "user") interruptPlayback(patchState);
+    if (message.role !== "assistant") return;
+    if (!liveMessages.has(message)) liveMessages.set(message, undefined);
+    for (const part of message.content) {
+      if (part.type !== "toolCall" || liveToolCalls.has(part.id)) continue;
+      liveToolCalls.set(part.id, { ended: false });
+      pendingTools.add(part.id);
+    }
+    if (type === "message_end") {
+      for (const id of pendingTools) liveToolCalls.get(id)!.ended = true;
+      pendingTools.clear();
+    }
+  };
+  pi.on("message_start", (event) => trackMessage("message_start", event.message));
+  pi.on("message_update", (event) => trackMessage("message_update", event.message));
+  pi.on("message_end", (event) => trackMessage("message_end", event.message));
   pi.on("tool_execution_start", (event) => {
     const prev = liveToolCalls.get(event.toolCallId);
     liveToolCalls.set(event.toolCallId, { ended: true, owner: prev?.owner });
+    pendingTools.delete(event.toolCallId);
   });
-  for (const type of ["session_compact", "session_tree"] as const) {
-    pi.on(type, () => resetLiveClaims());
-  }
+  pi.on("session_compact", resetLiveClaims);
+  pi.on("session_tree", resetLiveClaims);
   pi.on("session_start", (event, ctx) => {
     clearSessionState();
     patchState.styleEpoch += 1;

@@ -705,7 +705,7 @@ test("typing in the editor after long history settles and seals updates every fr
   }
 });
 
-test("a steady frame reads the sealed rows only where the host materializes them", (t) => {
+test("steady and editor-only frames reuse already materialized history", (t) => {
   // Each read of a sealed row is attributed to the innermost plugin function on
   // the stack. The fixture samples the public render(), a /debug copy; skip it.
   const reads = new Map();
@@ -735,12 +735,14 @@ test("a steady frame reads the sealed rows only where the host materializes them
   const state = Container.prototype[Symbol.for("pi-compact-ui2tree/container-render-v1")];
   const cold = [...state.caches].map((ref) => ref.deref()?.cold).find(Boolean);
   assert.ok(cold, "long history is cold");
+  assert.ok(reads.get("materialize") >= cold.blocks.reduce((n, b) => n + b.rows.length, 0),
+    "first host layout read the cold rows");
   for (const step of [() => {}, () => f.editor.handleInput("x")]) {
     step();
     reads.clear();
     f.draw();
     const { materialize: copied, ...others } = Object.fromEntries(reads);
-    assert.equal(copied, cold.blocks.reduce((sum, block) => sum + block.rows.length, 0), "the host copy reads each cold row once");
+    assert.equal(copied ?? 0, 0, "steady history is not re-flattened");
     // The assembler may look at the final cold row to space new tail output.
     assert.ok(Object.values(others).reduce((sum, count) => sum + count, 0) <= 1, JSON.stringify(others));
   }
@@ -798,4 +800,33 @@ test("normal height resize unseals static history while Termux heightReflow reta
   for (const block of cold.blocks) assert.equal(f.frame().coordinator.readBlocks().find(b => b.id === block.id)?.rows, block.rows,
     "each retained canonical block keeps its rows array");
   assert.ok(!f.frame().coordinator.render().owners[0].deferred?.some((entry) => entry.id.endsWith("/cold")), "the cold block is not deferred");
+});
+
+test("standard document observes each section once and falls back when the layout changes", (t) => {
+  const f = fixture(t, { requests: 2 });
+  const state = Container.prototype[Symbol.for("pi-compact-ui2tree/container-render-v1")];
+  f.document.children.unshift(new Container(), new Container());
+  f.draw(); f.settle();
+  const chatCache = state.cacheByContainer.get(f.chat);
+  assert.ok(chatCache);
+  assert.equal(state.cacheByContainer.has(f.document), false);
+  f.chat.addChild(new Text("APPENDED MESSAGE", 0, 0));
+  const appended = f.draw();
+  assert.match(appended.previousLines.join("\n"), /APPENDED MESSAGE/);
+  assert.equal(state.cacheByContainer.get(f.chat), chatCache);
+  assert.equal(state.cacheByContainer.has(f.document), false);
+  f.document.addChild(new Text("CUSTOM SECTION", 0, 0));
+  const changed = f.draw();
+  assert.match(changed.previousLines.join("\n"), /CUSTOM SECTION/);
+  assert.ok(state.cacheByContainer.has(f.document), "nonstandard layout uses the general path");
+});
+
+test("regular layout respects an instance capture hook with complete native fields", (t) => {
+  const f = fixture(t, { requests: 1 });
+  f.draw(); f.settle();
+  const capture = f.tui.captureRenderState.bind(f.tui);
+  let captures = 0;
+  f.tui.captureRenderState = () => { captures++; return capture(); };
+  f.tui.renderNow();
+  assert.ok(captures > 0, "custom capture must be used even when screen fields exist");
 });

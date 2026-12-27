@@ -73,7 +73,7 @@ export function installInputStyle(component: Component, getTheme: () => InputThe
     };
     const top = (columns: number, hidden: number) => border("↑", columns, hidden);
     const bottom = (columns: number, hidden: number) => border("↓", columns, hidden);
-    let native: string[];
+    let native: readonly string[];
     Object.defineProperty(editor, "renderTopBorder", { configurable: true, writable: true, value: top });
     Object.defineProperty(editor, "renderBottomBorder", { configurable: true, writable: true, value: bottom });
     try {

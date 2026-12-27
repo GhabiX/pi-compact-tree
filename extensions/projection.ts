@@ -8,7 +8,7 @@ import { createOutputAssembler } from "./output-assembly.ts";
 import { armMotion, clearMotion, hasMotionScheduler, motionNow } from "./motion.ts";
 import { breath } from "./colors.ts";
 import { PaintGate, settleId, sourceId, type Admission, type FlowSource } from "./queue.ts";
-import { restEnd, type PaintSpan, type RenderResult, type SnapshotBlock } from "./snapshot.ts";
+import { restEnd, type PaintSpan, type PublishedBlock, type RenderResult, type SnapshotBlock } from "./snapshot.ts";
 
 export type ProjectionItem = DuckTool | "spacer" | "hidden" | undefined;
 type ProjectionKind = "process" | "spacer" | "hidden" | "native";
@@ -39,7 +39,7 @@ export type ProjectionOptions<T extends Component> = {
   confirmPaint?: boolean;
   nativeBlocks?: (component: T, rows: readonly string[]) => readonly SnapshotBlock[];
   excludedComponents?: ReadonlySet<Component>;
-  frozen?: { top: number; published: readonly { id: string; rows: readonly string[]; phase?: string }[] };
+  frozen?: { top: number; published: readonly PublishedBlock[] };
   theme?: TreeTheme | false;
   expanded: boolean;
   styleEpoch: number;
@@ -189,7 +189,7 @@ export class ProjectionCache<T extends Component> {
 
   advanceCold(
     frozen: number,
-    published: readonly { id: string; rows: readonly string[]; phase?: string }[],
+    published: readonly PublishedBlock[],
     startIndex = 0,
   ): { cold: ColdPrefix<T>; replaced: string[] } | undefined {
     if (this.disposed || this.disabled || this.prepared?.kind === "fallback" || !this.childrenRef || !this.presentation) return undefined;
@@ -265,9 +265,16 @@ export class ProjectionCache<T extends Component> {
   }
 
   interrupt(): void {
-    for (const entry of this.entries) this.interruptedSources.set(entry.component, "abandoned");
+    // Cold sources already retired from playback. Preserve their observers:
+    // a new turn changes neither their topology nor their presentation.
+    for (let i = this.offset; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      this.interruptedSources.set(entry.component, "abandoned");
+      entry.dirty = true;
+    }
     this.gate.interrupt();
-    this.invalidate();
+    this.semanticRevision += 1;
+    this.clearDerived();
   }
 
   acknowledge(id: string, text: string): boolean {
@@ -499,7 +506,7 @@ export class ProjectionCache<T extends Component> {
       const nextComponents = new Set(children as readonly T[]);
       const removed = this.entries.filter((e) => e.kind === "process" && !nextComponents.has(e.component)).flatMap((e) => this.sourceIds(e));
       this.gate.retireRemoved(removed);
-      if (!this.entries.some((e) => e.kind === "process" && children.includes(e.component))) this.gate.reset();
+      if (!this.entries.some((e) => e.kind === "process" && nextComponents.has(e.component))) this.gate.reset();
       this.invalidate();
       return false;
     }
