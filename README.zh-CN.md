@@ -23,7 +23,7 @@ Pi 终端界面的紧凑过程视图。agent 的每一步都收成一行：连�
 - 思考过程在 8 行高的窗口内流式播放，结束后收成首个分句作为标题。输入 `/thoughts` 可打开只读浮层，查看当前会话已保存的完整思考内容。
 - 编辑和写文件各占一个条目：编辑带一段简短的 diff（`Updated src/price.js with 1 addition and 1 removal`），写文件显示一行（`Wrote 12 lines to src/price.js`）。
 - Ctrl+O 沿用 Pi 的快捷键。展开后每个工具块和每段思考最多显示 8 行，编辑的 diff 最多 20 行。
-- 输入框下方可用键盘查看子任务。单行底栏左侧显示 `模型 思考等级 · 目录`，右侧显示 `≈52 tps · 72% context left`。
+- 输入框下方可用键盘查看子任务。底栏左侧显示 `模型 思考等级 · 目录`，右侧显示 `≈52 tps · 72% context left`。其他扩展用 `ctx.ui.setStatus()` 设置的状态显示在第二行，没有状态或终端不足 12 行时不占位置。
 - 支持 regular 与 fullscreen 终端模式，可在 `/settings` 中运行时热切换；两种模式共用紧凑条目、输入面板与 footer。
 - 内置两套主题：`spine-dark` 和 `spine-light`。
 
@@ -75,6 +75,15 @@ regular 模式中，普通播放保持视口上方已画出的行字节，跨过
 - 极小终端留给聊天、输入与 widgets 的空间有限，不能保证同时显示全部区域。
 - Termux、手动鼠标、图片和很大的动态浮层，真实终端覆盖仍有限。
 
+## 0.2.4 版本改动
+
+- 支持 Pi 1.11 和 1.12，这两版换了容器布局的存储结构。0.2.3 在其中以 regular 模式启动时会让 Pi 直接退出。
+- 底栏第二行显示其他扩展的状态，由 Mario Žagar 在 [#1](https://github.com/GhabiX/pi-compact-tree/pull/1) 贡献。
+- 新增可用键盘查看的子任务列表和 `/tasks`，底栏显示主模型的输出速度。
+- 修复多行或 CRLF 的 provider 错误、提示和工具输出造成的错行与残影，由 LeiYongkang 在 [#3](https://github.com/GhabiX/pi-compact-tree/pull/3) 贡献。同样的过滤也用到了 diff、思考、内嵌调用和工具名上。
+- 明显的二进制输出显示为 `Binary output hidden`，收起的失败行给错误原因留出空间。
+- 排队消息较多时保留三行输入框，小窗口缩短思考预览。
+
 ## 0.2.3 版本改动
 
 - 在 Pi 的标准布局中，由页头、资源区和聊天区各自跟踪子组件，避免每次追加消息都从父容器重新遍历整段历史。自定义布局保留原有处理路径。
@@ -95,7 +104,7 @@ regular 模式中，普通播放保持视口上方已画出的行字节，跨过
 
 ## 兼容性
 
-任务列表和生成速度在 Pi 1.10.0 的两种终端模式下做过验证。早期版本也曾在 Pi 1.3.0、1.4.0、1.5.1 和 1.8.0 上测试。插件依赖 Pi 内部组件和渲染器，升级 Pi 后建议重跑场景测试。要求 Node >= 22.19。
+本次在 Pi 1.10.0、1.11.0 和 1.12.0 上用两种终端模式做过验证。早期版本也曾在 Pi 1.3.0、1.4.0、1.5.1 和 1.8.0 上测试。插件依赖 Pi 内部组件和渲染器，升级 Pi 后建议重跑场景测试。要求 Node >= 22.19。
 
 ## 开发
 
@@ -105,7 +114,7 @@ npm run test:e2e  # 在 tmux 里用脚本化模型跑真实会话
 node test/e2e/run.mjs agents  # 通过 Pi 1.10 自带的 subagent 示例启动六个脚本化子任务
 ```
 
-端到端测试需要 tmux，以及 `PATH` 上的 `pi`。测试在 tmux 中启动 Pi，并单独设置 `PI_CODING_AGENT_DIR`，不会改动本机的用户 Pi 配置。`user_stack` 场景只在点名时运行（`node test/e2e/run.mjs user_stack`）：它加载你自己 Pi 设置里的本地包，其中有 SpineTree 时需要 `st` 命令。
+Pi 1.11 及以上请用 Node 24 跑单元测试。端到端测试需要 tmux，以及 `PATH` 上的 `pi`。测试在 tmux 中启动 Pi，并单独设置 `PI_CODING_AGENT_DIR`，不会改动本机的用户 Pi 配置。`user_stack` 场景只在点名时运行（`node test/e2e/run.mjs user_stack`）：它加载你自己 Pi 设置里的本地包，其中有 SpineTree 时需要 `st` 命令。
 
 ## @spinejit 的其他插件
 

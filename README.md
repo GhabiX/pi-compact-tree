@@ -23,7 +23,7 @@ The same session, with and without the extension:
 - Thinking streams inside an eight-line window, then folds into its first clause as a title. `/thoughts` opens a read-only overlay with the full saved thinking of the session.
 - Edits and writes keep their own entries: an edit shows a short diff (`Updated src/price.js with 1 addition and 1 removal`), a write one line (`Wrote 12 lines to src/price.js`).
 - Ctrl+O keeps Pi's shortcut. Expanded, each tool block and each thinking body shows at most eight rows; an edit's diff keeps up to 20.
-- A borderless input panel with a keyboard-accessible subagent list. The single-line footer shows `model thinking · directory` on the left and `≈52 tps · 72% context left` on the right.
+- A borderless input panel with a keyboard-accessible subagent list. The footer shows `model thinking · directory` on the left and `≈52 tps · 72% context left` on the right. Statuses that other extensions set with `ctx.ui.setStatus()` appear on a second row, which takes no space when there are none or when the terminal has fewer than 12 rows.
 - Regular and fullscreen terminal modes, including live switching in `/settings`; the same compact entries, input panel, and footer work in both.
 - Two bundled themes: `spine-dark` and `spine-light`.
 
@@ -75,6 +75,15 @@ The input panel reuses Pi's own editor object, so paste markers, undo, history, 
 - Very small terminals leave less room for chat, input, and widgets; not all can remain visible at once.
 - Real-terminal coverage remains limited for Termux, mouse use, images, and very large dynamic overlays.
 
+## Changes in 0.2.4
+
+- Support Pi 1.11 and 1.12, which store container layouts differently. With 0.2.3, Pi exits at startup there in regular mode.
+- Show statuses from other extensions on a second footer row. Contributed by Mario Žagar in [#1](https://github.com/GhabiX/pi-compact-tree/pull/1).
+- Add a keyboard-accessible subagent list with `/tasks`, and the main model's output speed in the footer.
+- Fix multi-line and CRLF provider errors, notices and tool output that shifted rows and left stale text on screen. Contributed by LeiYongkang in [#3](https://github.com/GhabiX/pi-compact-tree/pull/3). The same filtering now covers diffs, thinking, nested calls and tool names.
+- Replace conspicuous binary output with `Binary output hidden`, and leave room for the reason on folded failure lines.
+- Keep three input rows when many messages are queued, and shorten the live thinking window on short screens.
+
 ## Changes in 0.2.3
 
 - In Pi's standard layout, the header, resources and chat each track their own descendants. Appending a message no longer makes the parent walk the entire conversation again. Custom layouts keep the general projection path.
@@ -95,7 +104,7 @@ The input panel reuses Pi's own editor object, so paste markers, undo, history, 
 
 ## Compatibility
 
-The task list and throughput display were tested in both terminal modes with Pi 1.10.0. Earlier revisions were also tested with Pi 1.3.0, 1.4.0, 1.5.1 and 1.8.0. The extension depends on Pi's internal components and renderers. Rerun the scene tests when upgrading Pi. Requires Node >= 22.19.
+This revision was tested in both terminal modes with Pi 1.10.0, 1.11.0 and 1.12.0. Earlier revisions were also tested with Pi 1.3.0, 1.4.0, 1.5.1 and 1.8.0. The extension depends on Pi's internal components and renderers. Rerun the scene tests when upgrading Pi. Requires Node >= 22.19.
 
 ## Development
 
@@ -105,7 +114,7 @@ npm run test:e2e  # tmux sessions with a scripted model
 node test/e2e/run.mjs agents  # six scripted children using Pi 1.10's bundled subagent example
 ```
 
-End-to-end tests need tmux and `pi` on `PATH`. They launch Pi inside tmux with a separate `PI_CODING_AGENT_DIR`, leaving your user Pi settings untouched. The `user_stack` scenario runs only when named (`node test/e2e/run.mjs user_stack`): it loads the local packages from your own Pi settings, and needs the `st` CLI when SpineTree is among them.
+With Pi 1.11 or later, run the unit tests on Node 24. End-to-end tests need tmux and `pi` on `PATH`. They launch Pi inside tmux with a separate `PI_CODING_AGENT_DIR`, leaving your user Pi settings untouched. The `user_stack` scenario runs only when named (`node test/e2e/run.mjs user_stack`): it loads the local packages from your own Pi settings, and needs the `st` CLI when SpineTree is among them.
 
 ## More from @spinejit
 
