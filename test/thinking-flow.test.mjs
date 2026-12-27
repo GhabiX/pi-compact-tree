@@ -206,3 +206,14 @@ test('leading blank grants own an actual body row and cannot stall before visibl
  assert.ok(h.receipts.some(p=>!p.settled&&p.text==='\n'&&p.rows.length===1),'the blank prefix has a real visible row receipt');
  assert.ok(h.receipts.some(p=>!p.settled&&p.text===text));assert.equal([...h.f.intervals.values()].filter(timer=>timer.owner==='motion').length,0);
 });
+for (const height of [12, 14, 24]) test("working panel remains intact and playback finishes at height "+height, async t => {
+  const h=await harness(t,{height,history:15});
+  const text=Array.from({length:25},(_,i)=>"THOUGHT_"+i).join("\n");
+  await h.start(text);
+  await h.finish(text);
+  await h.drain(400);
+  assert.ok(h.receipts.some(p=>p.text===text&&!p.settled),"complete playback");
+  for(const frame of h.frames.filter(f=>f.rows.some(row=>row.includes("Resonating")))){
+    assert.ok(frame.rows.at(-3).includes("Ask Pi to do anything"),"three editor rows above footer");
+  }
+});

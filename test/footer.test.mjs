@@ -18,62 +18,87 @@ const regular = {
 };
 const plain = (snapshot, width, theme = palettes[0].theme) => stripTerminalSequences(renderFooter(snapshot, width, theme)[0]);
 
-test("throughput uses provider output per request, never cumulative input, cache or tool time", t => {
-  let now = 100;
+test("a rolling second follows a slowdown, excludes old deltas and expires at idle", t => {
+  let now = 0;
   t.mock.method(performance, "now", () => now);
-  t.mock.method(Date, "now", () => 1_800_000_000_000 + now);
   const rate = new ResponseRate();
-  const reply = { timestamp: Date.now() - 100, usage: { output: 0, input: 1000, cacheRead: 98765 } };
-  rate.start(reply);
-  for (const type of ["text_delta", "thinking_delta", "toolcall_delta"]) {
-    rate.update(reply, { type, delta: "abcd" });
-  }
-  rate.update(reply, { type: "text_end", content: "abcd" });
-  assert.equal(rate.read(), undefined, "no startup spike");
-  now = 1000;
-  assert.deepEqual(rate.read(), { tokensPerSecond: 3, estimated: true });
-  rate.update({ usage: { output: 17 } }, { type: "text_delta", delta: "abc" });
-  now = 1100;
-  assert.equal(rate.read().tokensPerSecond, 3, "throttled");
-  now = 2000;
-  assert.equal(rate.read().tokensPerSecond, 8.5);
-  rate.end({ ...reply, usage: { ...reply.usage, output: 100 }, durationMs: 2500 });
-  now += 60_000;
+  rate.start({model:"example"});
+  now = 12_000;
+  assert.equal(rate.read(), undefined);
+  const delta = (output, type = "text_delta") =>
+    rate.update({ usage: { output, input: 50000, cacheRead: 12345 } }, { type, delta: "abcd" });
+  delta(80, "thinking_delta");
+  assert.deepEqual(rate.read(), {tokensPerSecond:80, estimated:false});
+  now += 50; delta(96);
+  assert.equal(rate.read().tokensPerSecond,80);
+  now += 450; delta(100, "toolcall_delta");
+  assert.equal(rate.read().tokensPerSecond,100);
+  now += 600; delta(105);
+  assert.equal(rate.read().tokensPerSecond,9);
+  rate.end({usage:{output:105},durationMs:12345});
+  assert.equal(rate.read().tokensPerSecond,9);
   rate.settle();
-  assert.deepEqual(rate.read(), { tokensPerSecond: 40, estimated: false });
-  rate.start({ timestamp: Date.now() });
+  now += 1000;
   assert.equal(rate.read(), undefined);
-  now += 500;
-  rate.end({ usage: { output: 60 } });
-  assert.deepEqual(rate.read(), { tokensPerSecond: 120, estimated: false }, "older hosts have no durationMs");
-  rate.reset();
-  assert.equal(rate.read(), undefined);
+  assert.equal(rate.draining,false);
+});
+
+test("fragmented output is counted once and final usage never replaces a partial window", t => {
+  let now = 0;
+  t.mock.method(performance,"now",()=>now);
+  const rate = new ResponseRate();
+  rate.start({model:"example"});
+  const emit = delta => rate.update({usage:{output:0}},{type:"text_delta",delta,contentIndex:0});
+  emit("a"); emit("bc"); emit("d");
+  rate.update({}, {type:"text_end",content:"abcd"});
+  assert.deepEqual(rate.read(), {tokensPerSecond:1, estimated:true});
+  now=500; emit("12345678");
+  rate.end({usage:{output:7}});
+  assert.deepEqual(rate.read(), {tokensPerSecond:7,estimated:false});
+  now=1100;
+  assert.deepEqual(rate.read(), {tokensPerSecond:2,estimated:true});
+  now=1500;
+  assert.equal(rate.read(),undefined);
 });
 
 test("missing counters, errors and interrupted streams never display bogus throughput", () => {
   const rate = new ResponseRate();
-  for (const message of [{ usage: {} }, { durationMs: 0 }, { durationMs: NaN }, { stopReason: "error" },
-    { stopReason: "aborted" }, { usage: { output: Infinity } }]) {
-    rate.end({ usage: { output: 24 }, durationMs: 500, ...message });
-    assert.equal(rate.read(), undefined);
+  for (const stopReason of ["error","aborted"]) {
+    rate.start({});
+    rate.update({usage:{output:9}},{type:"text_delta",delta:"你好"});
+    rate.end({usage:{output:24},stopReason});
+    assert.equal(rate.read(),undefined);
   }
-  rate.start({ timestamp: Date.now() - 1000 });
-  rate.update({ usage: { output: 9 } }, { type: "text_delta", delta: "你好" });
+  rate.start({});
+  rate.update({usage:{output:Infinity}},{type:"text_delta",delta:"你好"});
   assert.ok(rate.read().estimated);
   rate.settle();
-  assert.equal(rate.read(), undefined);
+  assert.equal(rate.read(),undefined);
+  rate.end({usage:{output:24},durationMs:500});
+  assert.equal(rate.read(),undefined);
+});
+
+test("sparse counters do not move prior output into a new window", t => {
+  let now=0;
+  t.mock.method(performance,"now",()=>now);
+  const rate=new ResponseRate();
+  rate.start({});
+  rate.update({usage:{output:0}},{type:"thinking_delta",delta:"a".repeat(4000)});
+  now=2000;
+  rate.update({usage:{output:1001}},{type:"text_delta",delta:"abcd"});
+  assert.deepEqual(rate.read(),{tokensPerSecond:1,estimated:true});
 });
 
 test("tps follows the directory, remaining context stays right aligned and narrow layouts drop whole labels", () => {
   const live = { ...regular, rate: { tokensPerSecond: 63.25, estimated: true } };
-  assert.match(plain(live, 80), /high · ~\/project +≈63\.3 tps · 72% context left $/u);
+  assert.match(plain(live, 80), /high · ~\/project +≈63 tps · 72% context left $/u);
   assert.match(plain({ ...regular, rate: null }, 80), /— tps · 72% context left $/u);
-  assert.match(plain({ ...live, context: undefined }, 80), /≈63\.3 tps $/u);
-  assert.match(plain({ ...regular, rate: { tokensPerSecond: 12.04 } }, 40), /12\.0 tps · 72% left $/u);
+  assert.match(plain({ ...live, context: undefined }, 80), /≈63 tps $/u);
+  assert.match(plain({ ...regular, rate: { tokensPerSecond: 12.04 } }, 40), /12 tps · 72% left $/u);
   for (const { theme } of palettes) for (let width = 1; width <= 140; width++) {
     const line = plain(live, width, theme);
     assert.ok(visibleWidth(line) <= width);
-    if (line.includes("≈")) assert.match(line, /≈63\.3 tps · 72% (context )?left $/u);
+    if (line.includes("≈")) assert.match(line, /≈63 tps · 72% (context )?left $/u);
     if (width < 29) assert.doesNotMatch(line, /tps/u);
   }
 });
@@ -183,4 +208,13 @@ test("truecolor uses softened syntax roles and indexed/default colors stay in th
   assert.ok(defaultLine.includes("\x1b[39mgpt-6-astra xhigh\x1b[39m"));
   assert.ok(defaultLine.includes("\x1b[39m~/project\x1b[39m"));
   assert.notEqual(renderFooter(regular, 80, palettes[0].theme)[0], renderFooter(regular, 80, palettes[2].theme)[0]);
+});
+
+test("the speed field keeps the directory still when the reading changes width", () => {
+  for (const width of [40, 64, 80]) {
+    const left = [null, 9, 10, 100, 987].map(n => plain({
+      ...regular, cwd:"/home/test/"+"long-path/".repeat(14), rate:n && {tokensPerSecond:n, estimated:true},
+    }, width).replace(/ *(?:—|≈\d+) tps.*$/u,""));
+    assert.equal(new Set(left).size,1);
+  }
 });

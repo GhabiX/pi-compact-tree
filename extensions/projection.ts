@@ -37,6 +37,7 @@ export type ProjectionOptions<T extends Component> = {
   renderFallback?: (children: readonly T[], width: number, reason: string) => readonly SnapshotBlock[];
   layoutId?: string;
   confirmPaint?: boolean;
+  thinkingRows?: number;
   nativeBlocks?: (component: T, rows: readonly string[]) => readonly SnapshotBlock[];
   excludedComponents?: ReadonlySet<Component>;
   frozen?: { top: number; published: readonly PublishedBlock[] };
@@ -541,7 +542,7 @@ export class ProjectionCache<T extends Component> {
       this.semanticRevision, this.gate.revision, scheduler, this.ticking ? pulse : -1,
       motionNow() >= this.restDeadline, width, presentation.expanded, presentation.theme,
       presentation.styleEpoch, presentation.layoutId, presentation.excludedComponents,
-      presentation.confirmPaint, presentation.agentSettled ?? true, this.coldPrefix?.blocks,
+      presentation.confirmPaint, presentation.thinkingRows, presentation.agentSettled ?? true, this.coldPrefix?.blocks,
     ];
     if (!nativeChanged && this.preparedInput && sameChildren(input, this.preparedInput)) return this.preparedBlocks;
 
@@ -870,9 +871,9 @@ export class ProjectionCache<T extends Component> {
     const { window, done, flowText } = step;
     const text = isThinking ? card.detail ?? "" : "";
     const undrawnFlow = isThinking && source.live && !this.gate.flowDrawn(source.id, text);
-    item(`item:${source.id}`, [...shared, window, done, undrawnFlow, step.active && options.pulse, flowText, card], () => {
+    item(`item:${source.id}`, [...shared, window, presentation.thinkingRows, done, undrawnFlow, step.active && options.pulse, flowText, card], () => {
       const { rows, paced } = isThinking
-        ? renderThinking(card, { ...options, text: presentation.expanded && !window ? text : flowText, window })
+        ? renderThinking(card, { ...options, maxRows: presentation.thinkingRows, text: presentation.expanded && !window ? text : flowText, window })
         : { rows: renderTool(card, options), paced: undefined };
       return {
         rows, playback: window,
@@ -881,7 +882,7 @@ export class ProjectionCache<T extends Component> {
           ...(undrawnFlow ? [{ id: localId(source.id), text, from: rows.length - 1, to: rows.length }] : []),
           ...(!window && !done ? settle(rows, source) : []),
         ],
-        ...(window ? { paintReserve: 1 + BODY_ROWS } : {}),
+        ...(window ? { paintReserve: presentation.thinkingRows ?? 1 + BODY_ROWS } : {}),
       };
     }, [source]);
   }

@@ -1,13 +1,14 @@
 /** Read-only overlay for saved Thinking blocks in the current session branch. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripAnsi } from "./format.ts";
 
 export async function showThoughts(ctx: ExtensionContext): Promise<void> {
   if (ctx.mode !== "tui") return;
   const thoughts = ctx.sessionManager.getBranch().flatMap((entry) => {
     if (entry.type !== "message" || entry.message.role !== "assistant") return [];
     const text = entry.message.content.filter((part) => part.type === "thinking").map((part) => part.thinking).join("\n\n");
-    return text.trim() ? [stripTerminalSequences(text).replace(/\r\n?/gu, "\n").replace(/\t/gu, "    ")] : [];
+    return text.trim() ? [stripAnsi(text).replace(/\t/gu, "    ")] : [];
   });
   if (!thoughts.length) {
     ctx.ui.notify("No saved Thinking in this session branch.", "info");

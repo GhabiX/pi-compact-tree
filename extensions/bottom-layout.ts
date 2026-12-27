@@ -9,7 +9,11 @@ export function fitBottom(regions: readonly (readonly string[])[], height: numbe
     const editorMinimum = regions[3].length ? 1 : 0;
     budgets[5] = Math.min(regions[5].length, Math.max(0, remaining - editorMinimum));
     remaining -= budgets[5];
-    const editorPriority = Math.min(regions[3].length, editorStatusRows ? 2 : 1);
+    // Keep a pending line on tiny screens. At normal sizes, preserve the
+    // editor's padding and working line before allocating the queue.
+    const panel = Math.min(regions[3].length, editorStatusRows + 3);
+    const editorPriority = remaining >= panel + Number(regions[0].length > 0)
+      ? panel : Math.min(regions[3].length, editorStatusRows ? 2 : 1);
     budgets[0] = Math.min(regions[0].length, Math.max(0, remaining - editorPriority));
     remaining -= budgets[0];
     budgets[3] = Math.min(regions[3].length, remaining);
@@ -29,7 +33,8 @@ export function fitBottom(regions: readonly (readonly string[])[], height: numbe
       return { rows: [...rows.slice(0, prefix), ...rows.slice(start, selectedTask + 1)], start, sourceHeight: rows.length, prefix };
     }
     const caret = index === 3 ? rows.findIndex((row) => row.includes(cursorMarker)) : -1;
-    const prefix = index === 3 && editorStatusRows > 0 && count > 1 && count < rows.length ? 1 : 0;
+    const prefix = index === 3 && editorStatusRows > 0 && count > 1 && count < rows.length
+      ? (count >= editorStatusRows + 3 ? editorStatusRows : 1) : 0;
     if (prefix) {
       const tailCount = count - prefix;
       const start = Math.max(editorStatusRows, Math.min(rows.length - tailCount, caret - Math.floor((tailCount - 1) / 2)));

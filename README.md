@@ -23,7 +23,7 @@ The same session, with and without the extension:
 - Thinking streams inside an eight-line window, then folds into its first clause as a title. `/thoughts` opens a read-only overlay with the full saved thinking of the session.
 - Edits and writes keep their own entries: an edit shows a short diff (`Updated src/price.js with 1 addition and 1 removal`), a write one line (`Wrote 12 lines to src/price.js`).
 - Ctrl+O keeps Pi's shortcut. Expanded, each tool block and each thinking body shows at most eight rows; an edit's diff keeps up to 20.
-- A borderless input panel with a keyboard-accessible subagent list. The single-line footer shows `model thinking · directory` on the left and `52.1 tps · 72% context left` on the right.
+- A borderless input panel with a keyboard-accessible subagent list. The single-line footer shows `model thinking · directory` on the left and `≈52 tps · 72% context left` on the right.
 - Regular and fullscreen terminal modes, including live switching in `/settings`; the same compact entries, input panel, and footer work in both.
 - Two bundled themes: `spine-dark` and `spine-light`.
 
@@ -42,7 +42,9 @@ With Pi's example `subagent` extension, single calls, parallel groups and chains
 
 `/tasks` reopens the current or latest group until you switch sessions or branches, reload, or quit. Details are read-only, with bounded excerpts held in memory. Execution, cancellation and concurrency stay with the subagent extension. If you use `pi-subagents` with FleetView, use its own ↓ and `/subagents-fleet` controls. The compact theme highlights the selection in that list without registering a second one.
 
-`tps` measures the main model's output tokens per second for a single request. The final value uses the reported output and request duration, including the wait for the first token. Time spent running tools and child usage are excluded. During streaming, `≈` marks a provisional reading from partial usage or a rough estimate of four UTF-8 bytes per token. `—` indicates no valid reading. On narrow terminals, remaining context takes priority.
+The footer counts main-model output received in the last second, refreshing at most every 125 ms. It includes reasoning, text and tool arguments and excludes subagents. After a second without output it shows `—`. Continuous provider counters take priority. `≈` indicates an estimate from streamed text, subject to packet boundaries, buffering and hidden tokens. Narrow terminals prioritize remaining context.
+
+In regular mode, long queues leave three rows for the input panel when space allows. Short windows reduce the live thinking preview. Tool previews filter terminal controls and replace conspicuous binary data with `Binary output hidden`. The transcript and model input are unchanged.
 
 ## Install
 

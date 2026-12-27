@@ -1,64 +1,89 @@
-/** Output per second for one main-model request. No tool time or child usage. */
+/** Main-model output received during (now - 1s, now]. No request averages. */
 import type { MessageStartEvent, MessageUpdateEvent } from "@earendil-works/pi-coding-agent";
 
 type Reply = Extract<MessageStartEvent["message"], { role: "assistant" }>;
 export type Rate = { tokensPerSecond: number; estimated: boolean };
+type Delta = { at: number; block: number; text: string; increment?: number };
+export const RATE_REFRESH_MS = 125;
 
 export class ResponseRate {
-  private startMs?: number;
-  private bytes = 0;
+  private streaming = false;
+  private deltas: Delta[] = [];
   private reported = 0;
+  private skipped = false;
+  private first?: number;
+  private total?: number;
   private sample?: Rate;
-  private sampledAt = 0;
+  private refreshAt = 0;
 
   reset(): void {
-    this.startMs = undefined;
-    this.sample = undefined;
-    this.reported = this.bytes = this.sampledAt = 0;
+    this.streaming = false;
+    this.deltas = [];
+    this.first = this.total = this.sample = undefined;
+    this.reported = this.refreshAt = 0;
+    this.skipped = false;
   }
 
-  start(message: Reply): void {
+  start(): void {
     this.reset();
-    // Providers may open the stream after sending the request. Only the initial
-    // offset needs wall time, the running clock is monotonic.
-    const offset = message.timestamp > 0 ? Math.max(0, Date.now() - message.timestamp) : 0;
-    this.startMs = performance.now() - offset;
+    this.streaming = true;
+  }
+
+  private expire(now: number): void {
+    let i = 0;
+    while (i < this.deltas.length && this.deltas[i].at <= now - 1000) i++;
+    if (i) this.deltas.splice(0, i);
   }
 
   update(message: Reply, event: MessageUpdateEvent["assistantMessageEvent"]): void {
-    if (this.startMs === undefined) return;
-    if (message.usage?.output > 0) this.reported = message.usage.output;
-    if (event?.type === "text_delta" || event?.type === "thinking_delta" || event?.type === "toolcall_delta") {
-      this.bytes += Buffer.byteLength(event.delta);
-    }
+    if (!this.streaming || !event || (event.type !== "text_delta" && event.type !== "thinking_delta" &&
+        event.type !== "toolcall_delta") || !event.delta) return;
+    const at = performance.now();
+    this.expire(at);
+    this.first ??= at;
+    const output = message.usage?.output;
+    const fresh = Number.isFinite(output) && output > this.reported;
+    const increment = fresh && !this.skipped ? output - this.reported : undefined;
+    if (fresh) this.reported = output;
+    this.skipped = !fresh;
+    this.deltas.push({ at, block: event.contentIndex, text: event.delta, increment });
   }
 
   read(): Rate | undefined {
-    if (this.startMs === undefined) return this.sample;
     const now = performance.now();
-    const elapsed = now - this.startMs;
-    // Most providers report usage only at the end. Count each delta once and
-    // mark the provisional reading, including streams with partial counters.
-    if (elapsed >= 500 && (!this.sample || now - this.sampledAt >= 250)) {
-      const output = this.reported || this.bytes / 4;
-      if (output > 0) this.sample = { tokensPerSecond: output * 1000 / elapsed, estimated: true };
-      this.sampledAt = now;
+    if (now < this.refreshAt) return this.sample;
+    this.expire(now);
+    if (!this.deltas.length) return this.sample = undefined;
+    this.refreshAt = now + RATE_REFRESH_MS;
+    // The final cumulative counter is valid only while the entire reply fits.
+    if (this.total !== undefined && this.first! > now - 1000)
+      return this.sample = { tokensPerSecond: this.total, estimated: false };
+    const chunks: string[] = [];
+    let tokens = 0, previous: number | undefined;
+    for (const { block, text, increment } of this.deltas) {
+      tokens += increment ?? NaN;
+      if (block !== previous || !chunks.length) chunks.push(text);
+      else chunks[chunks.length-1] += text;
+      previous = block;
     }
-    return this.sample;
+    if (Number.isFinite(tokens)) return this.sample = { tokensPerSecond: tokens, estimated: false };
+    // Join adjacent fragments of the same block before counting, independent
+    // of network packet boundaries. Four UTF-8 bytes make about one token.
+    const estimate = chunks.reduce((sum, text) => sum + Buffer.byteLength(text) / 4, 0);
+    return this.sample = { tokensPerSecond: Math.max(1, Math.round(estimate)), estimated: true };
   }
 
   end(message: Reply): void {
-    const elapsed = ("durationMs" in message && typeof message.durationMs === "number")
-      ? message.durationMs : this.startMs === undefined ? 0 : performance.now() - this.startMs;
-    this.reset();
-    if (message.stopReason === "error" || message.stopReason === "aborted") return;
+    if (!this.streaming || message.stopReason === "error" || message.stopReason === "aborted") return this.reset();
+    this.streaming = false;
     const output = message.usage?.output;
-    if (output > 0 && elapsed > 0 && Number.isFinite(output) && Number.isFinite(elapsed)) {
-      this.sample = { tokensPerSecond: output * 1000 / elapsed, estimated: false };
-    }
+    if (Number.isFinite(output) && output > 0) this.total = output;
+    this.refreshAt = 0;
   }
 
+  get draining(): boolean { return !this.streaming && this.deltas.length > 0; }
+
   settle(): void {
-    if (this.startMs !== undefined) this.reset();
+    if (this.streaming) this.reset();
   }
 }

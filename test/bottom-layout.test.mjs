@@ -830,3 +830,15 @@ test("regular layout respects an instance capture hook with complete native fiel
   f.tui.renderNow();
   assert.ok(captures > 0, "custom capture must be used even when screen fields exist");
 });
+
+test("a long pending queue preserves the input panel at normal height", t => {
+  const f = fixture(t, { customEditor: true, history: 45 });
+  f.draw(); f.settle();
+  f.pending.addChild(new Text("queued\n".repeat(30), 0, 0));
+  f.draw(); f.settle();
+  const host = f.tui.captureRenderState();
+  const panel = host.previousLines.slice(-4,-1);
+  assert.match(stripTerminalSequences(panel[1]), /INPUT marker/);
+  assert.ok(panel.every(row => row.includes(theme.theme.getBgAnsi("userMessageBg"))));
+  assert.ok(host.previousViewportTop <= f.frame().bottom.documentHeight);
+});

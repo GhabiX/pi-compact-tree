@@ -18,6 +18,7 @@ export type TreeCard = {
 
 export type TreeTheme = Pick<Theme, "bold">;
 
+export const BINARY_NOTICE = "Binary output hidden";
 export const BODY_INDENT = 3;
 const RESULT_INDENT = BODY_INDENT + 3;
 const GUTTER = 2;
@@ -43,10 +44,13 @@ function paintMarker(status: ToolStatus, pulse: number): string {
   return pulse256(pulse, marker);
 }
 
-export const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/gu, "");
+// Plain external text only. Never run this on themed rows or native Pi markup.
+export const stripAnsi = (text: string): string => stripTerminalSequences(text)
+  .replace(/\r\n?/gu, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]+/gu, " ");
+
+const lineCount = (text: string) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 export const collapseWs = (text: string): string => text.replace(/\s+/gu, " ").trim();
-const finalizePreview = (text: string): string =>
-  collapseWs(stripTerminalSequences(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " "));
+const finalizePreview = (text: string): string => collapseWs(stripAnsi(text));
 
 export function basename(path: string): string {
   if (!path || path === "." || path === "~") return path;
@@ -149,7 +153,7 @@ export function toolCallText(card: Pick<TreeCard, "toolName" | "args">): string 
 export function toolLabel(name: string): string {
   if (name === "cache_miss" || name === "provider_error") return "";
   const raw = name.startsWith("spine_") ? name.slice("spine_".length) : name;
-  return raw.replace(/(^|[_-])([a-z])/gu, (_m, sep, first) => `${sep === "_" || sep === "-" ? " " : sep}${first.toUpperCase()}`);
+  return finalizePreview(raw).replace(/(^|[_-])([a-z])/gu, (_m, sep, first) => `${sep === "_" || sep === "-" ? " " : sep}${first.toUpperCase()}`);
 }
 
 const flowGraphemes = new Intl.Segmenter("und", { granularity: "grapheme" });
@@ -282,32 +286,36 @@ const wrapped = (lines: readonly Line[], width: number): Line[] =>
   lines.flatMap((line) => wrapTextWithAnsi(line.text, width).map((text) => ({ ...line, text })));
 
 export function renderThinking(
-  card: TreeCard, options: ItemOptions & { text: string; window: boolean },
+  card: TreeCard, options: ItemOptions & { text: string; window: boolean; maxRows?: number },
 ): { rows: string[]; paced?: { from: number; to: number } } {
   const { width, theme, expanded, text, window } = options;
   const room = contentWidth(width), source = card.detail ?? "";
   const { start, end, rest, cut } = thinkingTitle(source);
-  const head = text.slice(start, end).replace(/\*\*/gu, "") + (cut && text.length >= end ? "…" : "");
+  const head = finalizePreview(text.slice(start, end)).replace(/\*\*/gu, "") + (cut && text.length >= end ? "…" : "");
   const marker = theme ? (window ? pulse256(options.pulse, "●") : fg256("dim", "●")) : "●";
   const rows = [truncateToWidth(` ${marker}${head ? ` ${theme ? theme.bold(head) : head}` : ""}`, room, "…")];
   if (expanded || window) {
     const open = expanded && !window;
     const body = text.length > rest ? detailRows(text.slice(rest), room - BODY_INDENT, true, open) : [];
     const shown = open ? clipped(body.map((r) => ({ text: r })), BODY_ROWS, "head").map((l) => paintLine(l, theme)) : body;
+    if (window && options.maxRows !== undefined && shown.length >= options.maxRows) {
+      if (options.maxRows === 1) rows.length = 0;
+      shown.splice(0, shown.length - Math.max(1, options.maxRows - 1));
+    }
     rows.push(...shown.map((row) => truncateToWidth(" ".repeat(BODY_INDENT) + row, room, "")));
   }
   return { rows, ...(window ? { paced: { from: 0, to: rows.length } } : {}) };
 }
 
 function outputLines(text: string): string[] {
-  const lines = normalizeTailRows(stripAnsi(text).replace(/\r\n?/gu, "\n").replace(/\t/gu, "   ").split("\n"));
+  const lines = normalizeTailRows(stripAnsi(text).replace(/\t/gu, "   ").split("\n"));
   return lines.length === 1 && lines[0] === "" ? [] : lines;
 }
 
 function diffLines(diff: string): Line[] {
-  const lines = diff.split("\n");
+  const lines = stripAnsi(diff).replace(/\t/gu, "   ").split("\n");
   const changed = lines.map((line) => line.startsWith("+") || line.startsWith("-"));
-  const near = (index: number) => changed.some((c, other) => c && Math.abs(other - index) <= DIFF_CONTEXT);
+  const near = (index: number) => changed.slice(Math.max(0, index - DIFF_CONTEXT), index + DIFF_CONTEXT + 1).some(Boolean);
   const out: Line[] = [];
   let skipped = false;
   lines.forEach((text, index) => {
@@ -324,7 +332,7 @@ const innerFailed = (call: InnerCall) => call.status === "error" || call.status 
 function innerCall(call: InnerCall): string {
   let args: unknown;
   try { args = JSON.parse(call.args); } catch { args = undefined; }
-  const preview = args && typeof args === "object" ? toolPreview(call.name, args as Record<string, unknown>, 60) : collapseWs(call.args);
+  const preview = args && typeof args === "object" ? toolPreview(call.name, args as Record<string, unknown>, 60) : finalizePreview(call.args);
   return `${toolLabel(call.name)}(${preview})`;
 }
 
@@ -332,7 +340,7 @@ function callLines(calls: readonly InnerCall[]): Line[] {
   return calls.flatMap((call) => {
     const failed = innerFailed(call);
     const line: Line = { text: innerCall(call), ...(failed ? { color: "error" as const } : {}) };
-    return failed ? [line, { text: `  ${call.status === "cancelled" ? "Cancelled" : `Error: ${collapseWs(call.error ?? "")}`}`, color: "error" as const }] : [line];
+    return failed ? [line, { text: `  ${call.status === "cancelled" ? "Cancelled" : `Error: ${finalizePreview(call.error ?? "")}`}`, color: "error" as const }] : [line];
   });
 }
 
@@ -348,9 +356,10 @@ function resultLines(card: TreeCard): Line[] {
     if (tail[0] && !/^error\b/iu.test(tail[0].text) && !tail[0].text.startsWith("…")) tail[0] = { ...tail[0], text: `Error: ${tail[0].text}` };
     return [...calls, ...tail];
   }
-  const path = asString(card.args.path);
-  if (card.toolName === "read") return [{ text: `Read ${plural(output.length, "line")}` }];
-  if (card.toolName === "write") return [{ text: `Wrote ${plural(asString(card.args.content).split("\n").length, "line")} to ${path}` }];
+  const path = finalizePreview(asString(card.args.path));
+  if (card.output === BINARY_NOTICE) return [{ text: BINARY_NOTICE, color: "dim" }];
+  if (card.toolName === "read") return [{ text: `Read ${plural(lineCount(card.output ?? ""), "line")}` }];
+  if (card.toolName === "write") return [{ text: `Wrote ${plural(lineCount(asString(card.args.content)), "line")} to ${path}` }];
   if (card.toolName === "edit" && card.diff) {
     const diff = diffLines(card.diff);
     const added = diff.filter((line) => line.color === "success").length;
@@ -438,12 +447,15 @@ export function renderRun(cards: readonly TreeCard[], options: ItemOptions & { c
   const failures = failed.flatMap((card) => card.calls?.some(innerFailed)
     ? card.calls.filter(innerFailed).map((inner) => ({
       call: innerCall(inner),
-      error: inner.status === "cancelled" ? "Cancelled" : collapseWs(inner.error ?? ""),
+      error: inner.status === "cancelled" ? "Cancelled" : finalizePreview(inner.error ?? ""),
     }))
     : [{ call: callText(card, Math.min(40, room - RESULT_INDENT), false), error: outputLines(card.output ?? "").at(-1) ?? "" }]);
   for (const { call, error } of failures) {
     const text = ` · ${/^(error|cancelled)\b/iu.test(error) ? error : `Error: ${error}`}`;
-    rows.push(truncateToWidth(result + call + (theme ? fg256("error", text) : text), room, "…"));
+    const available = Math.max(0, room - RESULT_INDENT);
+    const errorWidth = Math.min(visibleWidth(text), Math.ceil(available * 0.6));
+    const label = truncateToWidth(call, available - errorWidth, "…)");
+    rows.push(truncateToWidth(result + label + (theme ? fg256("error", text) : text), room, "…"));
   }
   if (current) {
     rows.push(truncateToWidth(result + callText(current, room - RESULT_INDENT, theme), room, "…)"));

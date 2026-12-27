@@ -1,5 +1,5 @@
 /** Normalize Pi assistant/tool sources into semantic process cards. */
-import { collapseWs, type InnerCall, type ToolStatus, type TreeCard, stripAnsi } from "./format.ts";
+import { BINARY_NOTICE, collapseWs, type InnerCall, type ToolStatus, type TreeCard, stripAnsi } from "./format.ts";
 
 export type AssistantContent = { type: string; text?: string; thinking?: string };
 
@@ -24,7 +24,15 @@ export type DuckTool = {
 
 function outputText(card: DuckTool): string {
   const parts = card.result?.content?.filter((part) => part.type === "text" && part.text) ?? [];
-  return stripAnsi((card.toolName === "codemode" ? parts.slice(1) : parts).map((part) => part.text).join(""));
+  // A folding extension may add a separate model-only address after the real result.
+  if (parts.length > 1 && /^\n〔#\d+(?: · temp-view)?〕$/u.test(parts.at(-1)!.text!)) parts.pop();
+  const header = card.toolName === "codemode" && parts.length > 1;
+  const text = parts.slice(header ? 1 : 0).map((part) => part.text).join("");
+  // NUL is a valid filename separator. Hide only dense binary-looking output.
+  const sample = text.slice(0, 4096);
+  if (sample.includes("\0") && (sample.match(/[\u0001-\u0008\u000b\u000c\u000e-\u001a\ufffd]/gu)?.length ?? 0)
+    >= Math.max(4, sample.length / 10)) return BINARY_NOTICE;
+  return stripAnsi(text);
 }
 
 export function isDuckTool(value: unknown): value is DuckTool {
@@ -84,7 +92,7 @@ export function toTreeCard(card: DuckTool): TreeCard | undefined {
   const base = { toolName: card.toolName, args: card.args ?? {}, status };
   if (card.toolName === "thinking") {
     const detail = card.lastMessage?.content?.filter((part) => part.type === "thinking" && part.thinking)
-      .map((part) => stripAnsi(part.thinking!)).join("\n\n");
+      .map((part) => stripAnsi(part.thinking!).replace(/\t/gu, "    ")).join("\n\n");
     return { ...base, ...(detail ? { detail } : {}) };
   }
   const output = outputText(card);

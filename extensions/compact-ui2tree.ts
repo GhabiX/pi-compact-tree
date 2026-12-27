@@ -7,7 +7,7 @@ import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, CURSOR_MARKER, MouseRegion, Spacer, Text, stripTerminalSequences, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { showThoughts } from "./thoughts.ts";
 import { type FooterSnapshot, renderFooter } from "./footer.ts";
-import { ResponseRate } from "./throughput.ts";
+import { ResponseRate, RATE_REFRESH_MS } from "./throughput.ts";
 import { TaskPanel } from "./task-panel.ts";
 import { type InputStyle, installInputStyle, inputStatusRows } from "./editor.ts";
 import { BODY_ROWS, type TreeTheme, isSpawnTool, stripAnsi } from "./format.ts";
@@ -144,6 +144,7 @@ let readToolsExpanded: (() => boolean) | undefined;
 let readHostAnchor: ((container?: Container) => HostBoundary | undefined) | undefined;
 let frameDepth = 0;
 let confirmPaint = false;
+let thinkingRows = BODY_ROWS + 1;
 let mutableHistory = false;
 let excludedComponents: ReadonlySet<Child> | undefined;
 let nativeComponents: ReadonlySet<Child> | undefined;
@@ -321,10 +322,27 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
       queueMicrotask(restore);
     });
 
+    // The native working indicator drives live renders. After the stream
+    // closes, keep refreshing just until the one-second window empties.
+    let tailTimer: ReturnType<typeof setInterval> | undefined;
+    const stopTail = () => {
+      if (tailTimer !== undefined) clearInterval(tailTimer);
+      tailTimer = undefined;
+    };
     const footer = {
-      render(width: number) { bindHost(); return renderFooter(snapshotFooter(ctx, rate), width, ctx.ui.theme); },
+      render(width: number) {
+        bindHost();
+        const snapshot = snapshotFooter(ctx, rate);
+        if (!rate.draining) stopTail();
+        else tailTimer ??= setInterval(() => {
+          if (!rate.draining || !rate.read()) stopTail();
+          requestRender();
+        }, RATE_REFRESH_MS);
+        return renderFooter(snapshot, width, ctx.ui.theme);
+      },
       invalidate() { bindHost(); },
       dispose() {
+        stopTail();
         if (readHostAnchor === read) readHostAnchor = undefined;
         detachMotionScheduler(requestRender);
         inputActive = false;
@@ -692,6 +710,12 @@ function prepareBottom(
   state: PatchState, boundary: NonNullable<HostBoundary["bottom"]>, width: number, height: number,
   held: readonly SnapshotBlock[] = [], heldViewportTop?: number,
 ): BottomFrame {
+  // A playback receipt covers the whole Thinking window. Size that window
+  // before rendering it so its first row can never hide above the viewport.
+  const nativeRows = boundary.regions.map((r) => state.originalRender.call(r, width));
+  const statusRows = inputStatusRows(boundary.regions[3].children[0]);
+  const panelHeight = Math.min(nativeRows[3].length, statusRows + 3) + nativeRows[5].length + Math.min(1, nativeRows[0].length);
+  thinkingRows = Math.min(BODY_ROWS + 1, Math.max(1, height - panelHeight));
   const documentBlocks = documentFrame(boundary.document, width, state);
   let playback: SnapshotBlock | undefined;
   if (confirmPaint) {
@@ -703,8 +727,6 @@ function prepareBottom(
     }
   }
   const activePlayback = confirmPaint && [...state.caches].some((ref) => ref.deref()?.hasActivePlayback?.() === true);
-  const nativeRows = boundary.regions.map((r) => state.originalRender.call(r, width));
-  const statusRows = inputStatusRows(boundary.regions[3].children[0]);
   const heldBoundary = findBlockIndexFromEnd(held, layoutId(state, boundary.regions[0]));
   const heldHeight = heldViewportTop === undefined ? 0 : Math.max(0,
     held.slice(0, heldBoundary).reduce((sum, b) => sum + b.rows.length, 0) - heldViewportTop);
@@ -712,7 +734,10 @@ function prepareBottom(
   const playbackHeight = playback
     ? Math.max(playback.paintReserve ?? playback.rows.length, findBlockFromEnd(held, playback.id)?.rows.length ?? 0)
     : activePlaybackHeight;
-  const reserve = Math.min(Math.max(playbackHeight, heldHeight), Math.max(0, height - (statusRows ? 3 : 2)));
+  // A long playback block can scroll above the viewport. Keep space for
+  // the working line, three input rows and the footer while it does.
+  const reserve = Math.min(Math.max(Math.min(playbackHeight, height - panelHeight), heldHeight),
+    Math.max(0, height - (statusRows ? 3 : 2)));
   const selected = boundary.panel?.selectedLine;
   const slices = fitBottom(nativeRows, height - reserve, CURSOR_MARKER, statusRows,
     selected ? nativeRows[4].indexOf(selected) : -1);
@@ -879,7 +904,7 @@ function renderChildren(container: Container, width: number, state: PatchState):
     },
     layoutId: layoutId(state, container),
     nativeBlocks: (c, r) => nativeBlocks(state, c, r),
-    excludedComponents, confirmPaint, theme: readTheme?.(), expanded, styleEpoch: state.styleEpoch,
+    excludedComponents, confirmPaint, thinkingRows, theme: readTheme?.(), expanded, styleEpoch: state.styleEpoch,
   });
   return projected.blocks ?? [];
 }
@@ -1099,7 +1124,7 @@ function renderPatched(container: Container, width: number, state: PatchState, t
     return bottom ? placeBottom(container, state, frame, bottom, viewport!, width) : hostRows(frame);
   } finally {
     frameDepth -= 1;
-    if (rootFrame) { excludedComponents = undefined; nativeComponents = undefined; confirmPaint = false; mutableHistory = false; }
+    if (rootFrame) { excludedComponents = undefined; nativeComponents = undefined; confirmPaint = false; mutableHistory = false; thinkingRows = BODY_ROWS + 1; }
   }
 }
 
@@ -1208,7 +1233,7 @@ export default function compactUi2Tree(pi: ExtensionAPI): void {
   };
   pi.on("message_start", (event) => {
     trackMessage("message_start", event.message);
-    if (patchState.active && event.message.role === "assistant") rate.start(event.message);
+    if (patchState.active && event.message.role === "assistant") rate.start();
   });
   pi.on("message_update", (event) => {
     trackMessage("message_update", event.message);

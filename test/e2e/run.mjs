@@ -210,7 +210,7 @@ const SCENARIOS = {
         await pi.send(`E2E:agents ${name}`);
         const preview = await wait("parallel child usage", screen => (screen.match(/read notes\/[ab]\.md/g) ?? []).length >= 4);
         check(preview.includes("6 agent tasks") && preview.includes("↓ to manage"), "missing task summary");
-        check(/\d+\.\d tps · \d+% context left/.test(preview), "main request throughput missing");
+        check(/(?:—|≈?\d+) tps · \d+% context left/.test(preview), "missing main model speed field");
         pi.save("preview");
         pi.key("Down");
         const focused = await wait("keyboard focus", screen => screen.includes("Enter details") && screen.includes("queued"));

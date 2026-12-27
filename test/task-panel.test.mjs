@@ -155,13 +155,13 @@ for (const mode of ["regular", "fullscreen"]) {
     const partial = { ...message, content: [{ type: "text", text: body }] };
     await emit({ type: "message_update", message: partial,
       assistantMessageEvent: { type: "text_delta", delta: body, contentIndex: 0, partial } });
-    await f.tick(1200);
-    assert.match(screen(), /≈[\d.]+ tps/);
+    await f.tick(500);
+    assert.match(screen(), /≈105 tps/);
     await emit({ type: "message_end", message: { ...partial, stopReason: "stop", durationMs: 2500, usage: { ...usage, output: 90 } } });
-    assert.match(screen(), /36\.0 tps · 100% context left/);
+    assert.match(screen(), /90 tps · 100% context left/);
     await emit(start);
     await f.tick(2000);
-    assert.match(screen(), /36\.0 tps/);
+    assert.match(screen(), /— tps/);
     await f.handlers.get("model_select")({}, f.context);
     await f.tick(100);
     assert.match(screen(), /— tps/);

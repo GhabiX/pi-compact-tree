@@ -50,9 +50,11 @@ export function renderFooter(snapshot: FooterSnapshot, width: number, theme: Foo
   const context = remaining === undefined ? "" : `${remaining}% ${safeWidth >= 60 ? "context left" : "left"}`;
   const budget = available - 2 - Math.min(8, visibleWidth(identity));
   const rate = snapshot.rate;
-  const speed = rate && Number.isFinite(rate.tokensPerSecond) && rate.tokensPerSecond > 0
-    ? `${rate.estimated ? "≈" : ""}${rate.tokensPerSecond.toFixed(1)} tps`
+  const reading = rate && Number.isFinite(rate.tokensPerSecond) && rate.tokensPerSecond > 0
+    ? `${rate.estimated ? "≈" : ""}${Math.round(rate.tokensPerSecond)} tps`
     : rate === undefined ? "" : "— tps";
+  // Reserve the same columns at rest and through 9 → 10 → 100 tps.
+  const speed = reading ? reading.padStart(8) : "";
   const right = [speed && context && `${speed} · ${context}`, context, speed]
     .find((label) => label && visibleWidth(label) <= budget) ?? "";
   const leftBudget = available - (right ? visibleWidth(right) + 2 : 0);
