@@ -176,8 +176,10 @@ test("tail protection retains a crossing block at its existing position", () => 
   assert.deepEqual(target[1].rows, ["fixed"], "constraint does not mutate its candidate");
 });
 
+const childHeight = ({ parts, entries }, index) => entries
+  ? entries[index].kind === "lines" ? entries[index].lines.length : entries[index].childLines.height : parts[index]?.length ?? 0;
 const containerLayout = (container) => container.childLines
-  ? { width: container.childLines.width, children: container.childLines.children.map((component, index) => ({ component, height: container.childLines.parts[index]?.length ?? 0 })) }
+  ? { width: container.childLines.width, children: container.childLines.children.map((component, index) => ({ component, height: childHeight(container.childLines, index) })) }
   : container.mouseLayout;
 
 test("regular root keeps Pi input and mouse layout native", (t) => {

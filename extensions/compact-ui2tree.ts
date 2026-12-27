@@ -39,16 +39,34 @@ type ChildLinesLayout = {
   parts: { readonly length: number; readonly [index: number]: string }[];
   lines: readonly string[];
 };
+type ChildEntry = { kind: "lines"; lines: readonly string[] } | { kind: "nested"; childLines: ChildEntries };
+type ChildEntries = { width: number; children: Child[]; entries: ChildEntry[]; height: number };
 type LayoutContainer = {
   mouseLayout?: LegacyMouseLayout;
-  childLines?: ChildLinesLayout;
+  childLines?: ChildLinesLayout | ChildEntries;
 };
 
 // Pi <= 1.5 stores Container.mouseLayout; Pi >= 1.6 stores Container.childLines.
 const USES_CHILD_LINES = Object.hasOwn(new Container(), "childLines");
+// Pi >= 1.11 keeps them in a class of its own that joins the lines on demand. It
+// is not exported, so take it from a rendered container.
+const ChildEntriesClass = (() => {
+  const probe = new Container();
+  probe.render(1);
+  const lines = (probe as unknown as LayoutContainer).childLines;
+  return lines && "entries" in lines
+    ? lines.constructor as new (width: number, children: Child[], entries: ChildEntry[]) => ChildEntries : undefined;
+})();
 
 function readContainerLayout(container: Container): readonly ContainerLayoutChild[] | undefined {
   const raw = container as unknown as LayoutContainer;
+  if (raw.childLines && "entries" in raw.childLines) {
+    const { children, entries } = raw.childLines;
+    return children.map((component, index) => {
+      const entry = entries[index];
+      return { component, height: entry.kind === "lines" ? entry.lines.length : entry.childLines.height };
+    });
+  }
   if (raw.childLines) {
     const { children, parts } = raw.childLines;
     return children.map((component, index) => ({ component, height: parts[index]?.length ?? 0 }));
@@ -62,7 +80,12 @@ function writeContainerLayout(
   entries: ContainerLayoutChild[],
 ): void {
   const raw = container as unknown as LayoutContainer;
-  if (USES_CHILD_LINES) {
+  if (ChildEntriesClass) {
+    // Only the heights matter to mouse dispatch. Blank rows keep Pi's scroll anchor
+    // readable on a width change, and a native render replaces every row that differs.
+    raw.childLines = new ChildEntriesClass(width, entries.map((entry) => entry.component),
+      entries.map((entry) => ({ kind: "lines", lines: new Array<string>(entry.height).fill("") })));
+  } else if (USES_CHILD_LINES) {
     // Store O(1) length-only parts with empty lines:
     // - dispatchMouseToChildLines reads only children[i] and parts[i].length.
     // - renderChildLines checks sameLines(realPart, parts[i]): for any height > 0,
