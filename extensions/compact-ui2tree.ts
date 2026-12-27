@@ -1,6 +1,6 @@
 /**
  * Compact process tree for Pi's terminal UI (regular and fullscreen modes),
- * plus a borderless input panel, working line, and single-line footer.
+ * plus a borderless input panel, working line, and compact footer.
  */
 import type { ExtensionAPI, ExtensionContext, MessageStartEvent } from "@earendil-works/pi-coding-agent";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
@@ -172,6 +172,10 @@ function isLiveTool(component: object, toolCallId: string): boolean {
   return entry.owner.deref() === component;
 }
 
+// Below this height every row goes to the chat, the input and the model line. The
+// choice depends on the screen alone: a row that came and went with playback
+// would push the input up and down.
+const STATUS_MIN_ROWS = BODY_ROWS + 4;
 type FooterStatusSource = { getExtensionStatuses?: () => ReadonlyMap<string, string> } | undefined;
 const snapshotFooter = (ctx: ExtensionContext, rate: ResponseRate, footerData?: FooterStatusSource): FooterSnapshot => ({
   cwd: ctx.sessionManager.getCwd(),
@@ -334,7 +338,8 @@ function installFooter(ctx: ExtensionContext, state: PatchState, redraw: boolean
     const footer = {
       render(width: number) {
         bindHost();
-        const snapshot = snapshotFooter(ctx, rate, footerData);
+        const screenRows = (unwrapTui(tui as object) as any).terminal?.rows;
+        const snapshot = snapshotFooter(ctx, rate, screenRows < STATUS_MIN_ROWS ? undefined : footerData);
         if (!rate.draining) stopTail();
         else tailTimer ??= setInterval(() => {
           if (!rate.draining || !rate.read()) stopTail();

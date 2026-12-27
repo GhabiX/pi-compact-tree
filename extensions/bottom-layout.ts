@@ -44,7 +44,7 @@ export function fitBottom(regions: readonly (readonly string[])[], height: numbe
       ? Math.max(0, rows.length - 1 - count)
       : caret >= 0
       ? Math.max(0, Math.min(rows.length - count, caret - Math.floor((count - 1) / 2)))
-      : index === 4 ? 0 : Math.max(0, rows.length - count);
+      : index >= 4 ? 0 : Math.max(0, rows.length - count);
     return { rows: count === rows.length ? rows : rows.slice(start, start + count), start, sourceHeight: rows.length };
   });
 }

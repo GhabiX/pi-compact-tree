@@ -468,6 +468,11 @@ test("one-row budget keeps the editor caret; two rows retain caret and footer", 
   assert.equal(regions[3].length, 3, "native arrays unchanged");
 });
 
+test("a footer cut to one row keeps the model line", () => {
+  const regions = [[], [], [], ["border", `${CURSOR_MARKER}input`, "border"], [], ["model", "statuses"]];
+  assert.deepEqual(fitBottom(regions, 2, CURSOR_MARKER).flatMap((part) => part.rows), [`${CURSOR_MARKER}input`, "model"]);
+});
+
 test("native autocomplete and cropped widget mouse coordinates follow the final layout", async (t) => {
   const f = fixture(t);
   f.draw(); f.settle();

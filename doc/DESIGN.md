@@ -1,6 +1,6 @@
 # pi-compact-ui2tree (`@spinejit/pi-compact-tree`)
 
-支持 Pi `regular` 与 `fullscreen` 双模式的 Claude Code 式过程条目、SpineCodex 风格无边框输入面板，以及模型／目录／剩余上下文单行 footer。插件只投影显示，不改变 Pi 的 session history、工具执行状态或 Spine 语义树。
+支持 Pi `regular` 与 `fullscreen` 双模式的 Claude Code 式过程条目、SpineCodex 风格无边框输入面板，以及显示模型／目录／剩余上下文和其他扩展状态的 footer。插件只投影显示，不改变 Pi 的 session history、工具执行状态或 Spine 语义树。
 
 ## 用途与安装
 
@@ -61,7 +61,7 @@ Esc 保持 Pi 的原生中断语义；成功提交消息按原生 prompt／steer
 
 过程条目和 working 颜色使用固定的 xterm 256 palette：working 与完成 35，错误 167，警告 178，dim 241；进行中的圆点在灰阶 240–253 上呼吸。输入背景／文字跟随 Pi 主题的 `userMessageBg`／`userMessageText`；footer模型与目录取主题类型色／字符串色，RGB按SpineCodex规则降饱和至85%，indexed/default色保留原值。不另行查询终端背景。补全菜单保留自己的配色，随包深浅主题均已验证。
 
-footer 左侧为 `模型 思考等级 · 目录`，右侧为剩余上下文；80列示例 `72% context left`，窄屏缩成 `72% left`。未知上下文省略，不用默认值代替；窄屏优先模型和完整百分比标签，再为目录分配空间，整行按显示列宽截断。Total/Cached/费用/速度等统计不再常驻。输入框和 footer 保持贴底：底部高度不变时，聊天折叠/展开不移动输入框；working、多行输入、补全或 widgets 增高时向上生长。聊天与底部间的弹性空白由每个已发布帧派生，无独立动画或计时器，保留 regular scrollback。
+footer 左侧为 `模型 思考等级 · 目录`，右侧为剩余上下文；80列示例 `72% context left`，窄屏缩成 `72% left`。未知上下文省略，不用默认值代替；窄屏优先模型和完整百分比标签，再为目录分配空间，整行按显示列宽截断。其他扩展经 `ctx.ui.setStatus()` 发布的状态按 id 排序，合并为第二行：保留颜色，去掉其他控制序列，超宽截断。没有状态时不占行。终端不足 12 行时也不显示。是否显示只看终端高度，不看播放进度，否则状态行会随播放时隐时现，把输入框顶来顶去。Total/Cached/费用/速度等统计不再常驻。输入框和 footer 保持贴底：底部高度不变时，聊天折叠/展开不移动输入框；working、多行输入、补全或 widgets 增高时向上生长。聊天与底部间的弹性空白由每个已发布帧派生，无独立动画或计时器，保留 regular scrollback。
 
 有尚未确认画出的实时条目（播放中的 Thinking 窗口或正文、等待回执的调用）时，先为其保留可寻址空间；首帧尚未写入 playback 元数据的活动来源也按同一窗口预算。遮罩期间按实际保留的聊天高度预算，避免展开切换和 widgets 将待折叠内容提前推入冻结历史。底部过高时优先保留 footer、光标附近输入和工作状态，再保留排队消息，剩余空间用于额外输入行和 widgets。仅1行终端优先光标，无法同时显示 footer。少于5列时省略额外提示符，避免压窄原生正文；Pi原生1–3列宽字布局限制仍在。初次填满屏幕可能将已有 shell 输出推进 scrollback。Termux 高度变化保留宿主实际冻结的字节，无法追回已进入历史的空白或旧输入行。
 
@@ -79,7 +79,7 @@ footer 左侧为 `模型 思考等级 · 目录`，右侧为剩余上下文；80
 | `motion` | 统一 25ms 时钟与 working 样式（2.7s `Resonating` 周期） |
 | `snapshot` / `anchor` | 块发布、按节拍的高度运动与扫入、`regular` 模式冻结字节与宿主边界约束、冷前缀块无改名归并 |
 | `output-assembly` | 按来源归属组合过程块与原生块、间距拼装 |
-| `footer` / `editor` / `bottom-layout` | 单行 footer、无边框原生编辑器样式与 `regular` 模式底部几何预算 |
+| `footer` / `editor` / `bottom-layout` | footer（模型行与扩展状态行）、无边框原生编辑器样式与 `regular` 模式底部几何预算 |
 | `thoughts` | 已保存 Thinking 的只读浮层 |
 | `colors` | 固定 xterm-256 调色板与余弦呼吸圆点 |
 
@@ -105,7 +105,7 @@ footer 左侧为 `模型 思考等级 · 目录`，右侧为剩余上下文；80
 
 端到端测试：`npm run test:e2e`，或 `node test/e2e/run.mjs <场景>`。它在 tmux 里启动全局 Pi，通过 settings.json 的 `packages` 加载本插件，模型是 `test/e2e/scripted-provider.ts` 里的确定性脚本（Thinking、并行 Read、Bash、失败的 Bash、等待）。每个 Pi 使用独立的 `PI_CODING_AGENT_DIR`，不写用户的 Pi 配置；输出在 `temp/null/<时间>/e2e-<pid>/`。场景：
 
-- `tree`：条目收起后的形状（Thinking 标题、组汇总、失败行）、运行中的调用、输入面板、单行 footer、随包主题；
+- `tree`：条目收起后的形状（Thinking 标题、组汇总、失败行）、运行中的调用、输入面板、footer、随包主题；
 - `working`：模型忙时 working 提示紧贴输入面板上方，结束后消失；
 - `reload_and_resume`：`/reload` 后插件继续工作，`/thoughts`，`pi -c` 恢复的会话画成同样的条目；
 - `long_reload`：超过一屏的会话执行 `/reload` 后，每轮在整个终端历史里仍只出现一次；

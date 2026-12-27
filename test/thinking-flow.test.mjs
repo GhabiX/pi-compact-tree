@@ -217,3 +217,16 @@ for (const height of [12, 14, 24]) test("working panel remains intact and playba
     assert.ok(frame.rows.at(-3).includes("Ask Pi to do anything"),"three editor rows above footer");
   }
 });
+for (const height of [11, 12, 24]) test("extension statuses follow the screen height, not playback, at height "+height, async t => {
+  const h=await harness(t,{height,history:15}),shown=height>=12;
+  h.f.mode.setExtensionStatus("build","BUILD passed");await h.draw();
+  const text=Array.from({length:25},(_,i)=>"THOUGHT_"+i).join("\n"),from=h.frames.length;
+  await h.start(text);await h.finish(text);await h.drain(400);
+  assert.ok(h.receipts.some(p=>p.text===text&&!p.settled),"complete playback");
+  for(const {rows} of h.frames.slice(from)){
+    assert.equal(rows.filter(row=>row.includes("BUILD passed")).length,Number(shown),"the status row never blinks");
+    assert.ok(rows.at(shown?-4:-3).includes("› INPUT fixture"),"the input never moves");
+  }
+  h.f.mode.setExtensionStatus("build",undefined);await h.draw();
+  assert.ok(h.frames.at(-1).rows.at(-3).includes("› INPUT fixture"),"a cleared status gives its row back");
+});

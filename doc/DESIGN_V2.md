@@ -4,7 +4,7 @@
 
 ## 一、两层职责
 
-核心层在两种模式中共用：组件单次实时认领 → `ProjectionCache` 观察／分组／调度／输出 → `FrameCoordinator` 发布与运动。`PaintGate` 管理流速授予、准入与回执；格式化、无边框原生编辑器和单行 footer 也共用。
+核心层在两种模式中共用：组件单次实时认领 → `ProjectionCache` 观察／分组／调度／输出 → `FrameCoordinator` 发布与运动。`PaintGate` 管理流速授予、准入与回执；格式化、无边框原生编辑器和 footer 也共用。
 
 物理适配集中在 `compact-ui2tree.ts`：
 
